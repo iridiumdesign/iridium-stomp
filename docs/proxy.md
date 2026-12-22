@@ -1,7 +1,7 @@
 # Connecting through an HTTP proxy
 
 Where the only way out of a network is an HTTP proxy, give `ConnectOptions` its
-address. No feature is needed:
+address. This needs iridium-stomp 0.7.1 or later, and no feature:
 
 ```rust,ignore
 let proxy = ProxyOptions::new("http://proxy.example.com:3128")
