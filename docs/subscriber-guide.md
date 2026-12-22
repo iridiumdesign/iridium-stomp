@@ -28,7 +28,7 @@ cd stomp-subscriber
 
 ```toml
 [dependencies]
-iridium-stomp = "0.6"
+iridium-stomp = "0.7"
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 ```

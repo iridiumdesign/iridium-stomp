@@ -5,7 +5,7 @@ only through an HTTP gateway. For those, enable the `ws` feature and connect
 with a `ws://` URL, or `wss://` for WebSocket over TLS, which also needs `tls`:
 
 ```toml
-iridium-stomp = { version = "0.6", features = ["tls", "ws"] }
+iridium-stomp = { version = "0.7", features = ["tls", "ws"] }
 ```
 
 ```rust,ignore
