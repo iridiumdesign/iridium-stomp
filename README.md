@@ -44,7 +44,7 @@ An asynchronous STOMP 1.2 client library for Rust.
 
 ```toml
 [dependencies]
-iridium-stomp = "0.6"
+iridium-stomp = "0.7"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -241,7 +241,7 @@ Enable the `tls` feature and connect with a `stomps://` URL. The port defaults
 to 61614:
 
 ```toml
-iridium-stomp = { version = "0.6", features = ["tls"] }
+iridium-stomp = { version = "0.7", features = ["tls"] }
 ```
 
 ```rust,ignore

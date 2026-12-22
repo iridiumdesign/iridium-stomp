@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
 ### Changed
 
 - **The crate is now licensed under `MIT OR Apache-2.0`**, the Rust ecosystem's usual dual license, instead of MIT alone. Apache-2.0 adds an express patent grant that some downstream users need, and keeping MIT alongside it preserves GPLv2 compatibility. The license texts are `LICENSE-MIT` (the former `LICENSE`) and `LICENSE-APACHE`. Releases through 0.6.0 remain available under MIT. The code contributed under MIT alone (#72, #87, #88, #90) has been rewritten, with the same behaviour and public names, and the first-connection half of #72 now has its own test (#111, #75)
@@ -16,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **STOMP over WebSocket.** With the new `ws` feature, `Connection::connect_url` takes `ws://` URLs, and `wss://` with `tls` as well, for brokers reached over HTTP. `WsOptions`, set with `ConnectOptions::ws`, adds headers to the upgrade request and sets the size above which a STOMP frame is sent in fragments (64 KiB, the most Artemis accepts by default). An upgrade refused with a redirect or a 4xx status fails the first connection at once with the new `ConnError::WebSocket`. Tested against RabbitMQ, Artemis and ActiveMQ Classic; `docs/websocket.md` covers what each needs, binary bodies in particular (#113)
 - **TLS.** With the new `tls` feature, `Connection::connect_url` takes a `stomps://` URL. The broker's certificate is checked against the operating system's trust store, and `TlsOptions`, set with `ConnectOptions::tls`, adds a private CA, a client certificate for mutual TLS, an expected server name, or, for development, turns verification off. Reconnects use TLS too. A certificate refused by either side fails the first connection at once with the new `ConnError::Tls` instead of being retried, and TLS options on a connection that would be plaintext are an error. Hybrid post-quantum key exchange (X25519MLKEM768) is used when the broker supports it, and each connection logs the TLS version and key exchange it got. TLS is `rustls` with `aws-lc-rs`; the default feature set is still empty (#94)
-- `Connection::connect_url` also takes `stomp://` URLs for plain TCP, with or without the feature. A URL that cannot be used returns the new `ConnError::InvalidUrl`. The `stomp` CLI's `-a` accepts either kind of URL as well as `host:port` (#94)
+- `Connection::connect_url` also takes `stomp://` URLs for plain TCP, with or without the feature. A URL that cannot be used returns the new `ConnError::InvalidUrl`. The `stomp` CLI's `-a` accepts all of these URLs as well as `host:port` (#94, #113)
 - The `stomp` CLI takes `--host <VHOST>`, also spelled `--vhost`, which sets the `host` header of the CONNECT frame. RabbitMQ selects a vhost with it, so the CLI can now reach one other than the default. The library has had `ConnectOptions::host` all along; only the flag was missing. It applies to the interactive client, the TUI and `--send` alike, and without it `/` is sent as before (#92)
 - `ConnectOptions::handshake_timeout` bounds one connection attempt: the TCP connect, the CONNECT frame and the wait for CONNECTED. It applies to the first connection and to every reconnect, and defaults to `Connection::DEFAULT_HANDSHAKE_TIMEOUT` (30 seconds). An attempt that runs out fails with an `io::ErrorKind::TimedOut` error and is retried with backoff like any other. `connect_timeout` still bounds the first connection as a whole, across attempts (#134)
 - `ConnectOptions::write_timeout` bounds the write of a single frame, defaulting to `Connection::DEFAULT_WRITE_TIMEOUT` (30 seconds). A frame not written in full within it ends the connection, which is then re-established. The bound covers the whole frame, so raise it if you send frames large enough, over a link slow enough, that one legitimately takes longer (#133)
@@ -315,7 +317,8 @@ Every breaking change in this release is listed here, with its migration.
 - Feature-gated CLI (`--features cli`)
 - Comprehensive test suite (150+ tests)
 
-[Unreleased]: https://github.com/iridiumdesign/iridium-stomp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/iridiumdesign/iridium-stomp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/iridiumdesign/iridium-stomp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/iridiumdesign/iridium-stomp/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/iridiumdesign/iridium-stomp/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/iridiumdesign/iridium-stomp/compare/v0.4.1...v0.4.2
