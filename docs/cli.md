@@ -14,6 +14,8 @@ Install from crates.io:
 cargo install iridium-stomp --features cli
 ```
 
+For brokers that use TLS, install with `--features cli,tls`.
+
 Or run from source:
 
 ```bash
@@ -26,7 +28,7 @@ cargo run --features cli --bin stomp -- --help
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-a, --address` | `127.0.0.1:61613` | Broker address (host:port) |
+| `-a, --address` | `127.0.0.1:61613` | Broker address: `host:port`, or a `stomp://` or `stomps://` URL. See [TLS](#tls). |
 | `-l, --login` | `guest` | STOMP login username |
 | `-p, --passcode` | `guest` | STOMP passcode. Given on the command line, it is visible in the process list and in shell history. |
 | `--heartbeat` | `10000,10000` | Heartbeat intervals in milliseconds (send,receive) |
@@ -57,6 +59,23 @@ host the session is for, which STOMP carries in the CONNECT frame. RabbitMQ
 uses it to choose a vhost, its unit of multi-tenancy, and takes the name as
 configured on the broker: `staging`, or `/` for the default.
 
+### TLS
+
+A `stomps://` address connects over TLS, on port 61614 unless it names
+another. It needs a build with the `tls` feature.
+
+```bash
+stomp -a stomps://broker.example.com -s /queue/orders
+```
+
+The broker's certificate must be signed by an authority the system trusts.
+For a private one, name its PEM file in `SSL_CERT_FILE`, which takes the
+place of the system's list:
+
+```bash
+SSL_CERT_FILE=corp-ca.pem stomp -a stomps://broker.internal -s /queue/orders
+```
+
 ---
 
 ## One-shot send
@@ -81,7 +100,7 @@ fi
 | Exit | Meaning |
 |------|---------|
 | 0 | The broker confirmed the message |
-| 1 | Could not reach the broker within `--timeout` |
+| 1 | Could not reach the broker within `--timeout`, or its certificate was refused |
 | 3 | The broker did not answer within `--timeout`, or the destination was malformed |
 | 4 | The broker rejected the message (permissions, unknown destination) |
 
@@ -241,7 +260,7 @@ The `--summary` flag prints the session summary automatically on exit.
 | Code | Name | Meaning |
 |------|------|---------|
 | 0 | SUCCESS | Normal exit |
-| 1 | NETWORK_ERROR | Connection refused, timeout, or network failure |
+| 1 | NETWORK_ERROR | Connection refused, timeout, network failure, or a TLS certificate refused |
 | 2 | AUTH_ERROR | Authentication failed (bad credentials) |
 | 3 | PROTOCOL_ERROR | Unexpected server response, protocol violation, or a `--send` the broker never answered |
 | 4 | FRAME_REJECTED | The broker refused a `--send` message (it answered the receipt request with an ERROR) |

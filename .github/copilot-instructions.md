@@ -195,5 +195,5 @@ The integration test uses multi-stage readiness checks to prevent flaky failures
 
 - No credentials in source code
 - Use environment variables for sensitive data in examples
-- STOMP protocol itself doesn't mandate encryption (consider TLS wrapper)
+- STOMP protocol itself doesn't mandate encryption (use a `stomps://` URL with the `tls` feature)
 - Validate frame content-length to prevent memory issues

@@ -58,15 +58,10 @@ pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
         .heartbeat_notify(hb_tx)
         .connect_timeout(std::time::Duration::from_secs(cli.timeout));
 
-    let conn = Connection::connect_with_options(
-        &cli.address,
-        &cli.login,
-        &cli.passcode,
-        &cli.heartbeat,
-        options,
-    )
-    .await
-    .map_err(|e| super::plain::format_connection_error_pub(&e, &cli.address))?;
+    let conn = cli
+        .connect(options)
+        .await
+        .map_err(|e| super::plain::format_connection_error_pub(&e, &cli.address))?;
 
     // Create shared state
     let state = new_shared_state(cli.address.clone(), cli.login.clone(), hb_interval);

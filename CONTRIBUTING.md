@@ -114,7 +114,9 @@ Please don't raise the floor without a reason worth stating in the PR.
 optional dependencies enabled by default. The `cli` feature pulls in
 `clap`, `ratatui`, `crossterm`, and `chrono` and builds the `stomp`
 binary. Keep CLI-only code behind that gate so library consumers don't
-pay for it.
+pay for it. The `tls` feature pulls in `tokio-rustls` and
+`rustls-native-certs` for `stomps://` URLs. `just features` checks that
+each builds without the other.
 
 **Packaging.** `Cargo.toml` uses an explicit `include` list with
 leading slashes to anchor paths at the package root. If you add a
@@ -154,5 +156,6 @@ cargo test --test live_broker -- --test-threads=1
 `/queue/...` destination multicast unless the frames say otherwise; on
 RabbitMQ and ActiveMQ Classic leave it unset. Without
 `STOMP_LIVE_RESTART_CMD` the restart test skips itself. The header of the
-file says what each test is for. Run it against all three brokers before
+file says what each test is for. `STOMP_LIVE_ADDR` can be a `stomps://`
+URL, with `--features tls` and the CA in `STOMP_LIVE_CA`. Run it against all three brokers before
 a release.

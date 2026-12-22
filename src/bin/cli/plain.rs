@@ -28,15 +28,10 @@ pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
         .heartbeat_notify(hb_tx)
         .connect_timeout(std::time::Duration::from_secs(cli.timeout));
 
-    let conn = Connection::connect_with_options(
-        &cli.address,
-        &cli.login,
-        &cli.passcode,
-        &cli.heartbeat,
-        options,
-    )
-    .await
-    .map_err(|e| format_connection_error(&e, &cli.address))?;
+    let conn = cli
+        .connect(options)
+        .await
+        .map_err(|e| format_connection_error(&e, &cli.address))?;
 
     println!("Connected.");
 
@@ -270,6 +265,10 @@ pub fn format_connection_error_pub(err: &ConnError, address: &str) -> (String, u
         ConnError::ReceiptTimeout(id) => (
             format!("Receipt timeout: {}", id),
             super::exit_codes::PROTOCOL_ERROR,
+        ),
+        ConnError::Tls(msg) => (
+            format!("TLS failed: {}", msg),
+            super::exit_codes::NETWORK_ERROR,
         ),
         // `ConnError` is non-exhaustive: a kind added later still gets a
         // message and a non-zero exit.

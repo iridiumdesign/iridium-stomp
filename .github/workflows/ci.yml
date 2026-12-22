@@ -154,6 +154,15 @@ jobs:
           rustup component add clippy || true
           cargo clippy --all-targets --all-features -- -D warnings
 
+      # The rest of CI builds with the features on together, which hides code
+      # that only compiles when another feature happens to be enabled.
+      - name: Check each feature on its own
+        run: |
+          cargo clippy -- -D warnings
+          cargo clippy --features tls -- -D warnings
+          cargo clippy --features cli -- -D warnings
+          cargo test --lib --test connect_url
+
   unit-tests:
     name: Unit tests
     runs-on: ubuntu-latest
@@ -179,13 +188,13 @@ jobs:
       # in the smoke job.
       - name: Run unit and integration tests
         run: |
-          cargo test --all-targets --features cli --verbose
+          cargo test --all-targets --features cli,tls --verbose
 
       # Doc examples were never compiled by CI, so API drift silently rotted
       # them. Compile and run them now (broker-touching examples are `no_run`).
       - name: Run doc tests
         run: |
-          cargo test --doc --features cli --verbose
+          cargo test --doc --features cli,tls --verbose
 
   # Cargo.toml's version requirements are only honest if something builds
   # against their lower bounds; the lockfile never does. This resolves every

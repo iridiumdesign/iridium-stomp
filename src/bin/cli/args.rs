@@ -1,12 +1,15 @@
 use clap::Parser;
-use iridium_stomp::ConnectOptions;
+use iridium_stomp::{ConnError, ConnectOptions, Connection};
 
 #[derive(Parser)]
 #[command(name = "stomp")]
 #[command(version)]
 #[command(about = "Interactive STOMP client CLI")]
 pub struct Cli {
-    /// STOMP broker address (host:port)
+    /// STOMP broker address: host:port, or a stomp:// or stomps:// (TLS) URL.
+    ///
+    /// stomps:// needs a build with the `tls` feature. It trusts the system's
+    /// certificate authorities, or those in the file SSL_CERT_FILE names.
     #[arg(short, long, default_value = "127.0.0.1:61613")]
     pub address: String,
 
@@ -71,6 +74,16 @@ impl Cli {
         match &self.host {
             Some(host) => options.host(host),
             None => options,
+        }
+    }
+
+    /// Connect to the broker `--address` names, in whichever form it is given.
+    pub async fn connect(&self, options: ConnectOptions) -> Result<Connection, ConnError> {
+        let (addr, hb) = (&self.address, &self.heartbeat);
+        if addr.contains("://") {
+            Connection::connect_url(addr, &self.login, &self.passcode, hb, options).await
+        } else {
+            Connection::connect_with_options(addr, &self.login, &self.passcode, hb, options).await
         }
     }
 }

@@ -15,10 +15,9 @@
 # rust-version field cannot drift apart silently.
 MSRV := "1.88"
 
-# The CLI, the examples, and most integration tests live behind `cli`.
-# The default feature set is deliberately empty, so almost nothing
-# interesting builds without this.
-FEAT := "--features cli"
+# The CLI and its tests live behind `cli`, and stomps:// behind `tls`. The
+# default feature set is deliberately empty, so neither builds without this.
+FEAT := "--features cli,tls"
 
 # STOMP ports, offset so all three brokers can run at once. The offsets
 # are set in the stack files, not here; this is for `just brokers`.
@@ -90,7 +89,7 @@ fix:
 clippy:
     cargo clippy --all-targets --all-features -- -D warnings
 
-[doc('Unit and integration tests, CLI feature on — same as CI.')]
+[doc('Unit and integration tests, features on — same as CI.')]
 [group('gates')]
 test:
     cargo test --all-targets {{ FEAT }}
@@ -103,6 +102,17 @@ test:
 [group('gates')]
 doc-test:
     cargo test --doc {{ FEAT }}
+
+# Everything else here builds with all the features on, which hides code
+# that only compiles when another feature happens to be enabled.
+
+[doc('Lint each feature on its own, and test with none.')]
+[group('gates')]
+features:
+    cargo clippy -- -D warnings
+    cargo clippy --features tls -- -D warnings
+    cargo clippy --features cli -- -D warnings
+    cargo test --lib --test connect_url
 
 [doc('Build and test on the MSRV floor.')]
 [group('gates')]
@@ -136,7 +146,7 @@ minimal-versions:
 
 [doc('The gate: everything CI runs except the broker smoke test.')]
 [group('gates')]
-check: fmt clippy test doc-test examples
+check: fmt clippy features test doc-test examples
 
 [doc('The full gate, smoke test included. Needs a container runtime.')]
 [group('gates')]

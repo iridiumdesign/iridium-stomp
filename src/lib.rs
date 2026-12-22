@@ -13,6 +13,9 @@ pub mod frame;
 pub mod parser;
 /// Subscription handles and configuration types.
 pub mod subscription;
+#[cfg(feature = "tls")]
+mod tls;
+mod transport;
 
 /// Re-export the codec types (`StompCodec`, `StompItem`) for easy use with
 /// `tokio_util::codec::Framed` and tests.
@@ -31,6 +34,8 @@ pub use frame::Frame;
 pub use subscription::Subscription;
 pub use subscription::SubscriptionEnd;
 pub use subscription::SubscriptionOptions;
+#[cfg(feature = "tls")]
+pub use tls::TlsOptions;
 
 // Expose the repository `docs/subscriptions.md` as a public rustdoc page so it
 // appears alongside the API docs on docs.rs / rustdoc. The module is empty and
