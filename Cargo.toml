@@ -25,6 +25,7 @@ all-features = true
 [features]
 default = []
 cli = ["clap", "ratatui", "crossterm", "chrono"]
+tls = ["tokio-rustls", "rustls-native-certs"]
 
 [[bin]]
 name = "stomp"
@@ -41,6 +42,12 @@ futures = "0.3"
 thiserror = "1.0.2"
 tracing = "0.1.6"
 
+# TLS (optional). aws-lc-rs is rustls's own default provider; its `ring` one is
+# deprecated for lacking post-quantum key exchange. An application can still
+# install a provider of its own.
+tokio-rustls = { version = "0.26.2", optional = true, default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
+rustls-native-certs = { version = "0.8", optional = true }
+
 # CLI (optional)
 clap = { version = "4", features = ["derive"], optional = true }
 ratatui = { version = "0.30", optional = true }
@@ -49,3 +56,4 @@ chrono = { version = "0.4.10", optional = true, default-features = false, featur
 
 [dev-dependencies]
 rand = "0.8"
+rcgen = "0.14"

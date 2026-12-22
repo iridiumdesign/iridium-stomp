@@ -13,6 +13,9 @@
 //!   ignores either on the other). Without it a
 //!   subscription's messages vanish with the subscription, and the
 //!   redelivery checks here prove nothing.
+//! - `STOMP_LIVE_ADDR` may also be a URL. For `stomps://`, build with
+//!   `--features tls`; `STOMP_LIVE_CA` names a PEM file with the CA that
+//!   signed the broker's certificate, if the system does not trust it.
 //! - `STOMP_LIVE_RESTART_CMD`, if set, is run (`sh -c`) in the middle of
 //!   the reconnect test to bounce the broker, e.g.
 //!   `docker restart my-artemis`. Without it that test is skipped.
@@ -49,14 +52,19 @@ fn live() -> Option<Live> {
 
 impl Live {
     async fn connect(&self) -> Connection {
-        Connection::connect_with_options(
-            &self.addr,
-            &self.login,
-            &self.passcode,
-            "5000,5000",
-            ConnectOptions::default().connect_timeout(Duration::from_secs(10)),
-        )
-        .await
+        let options = ConnectOptions::default().connect_timeout(Duration::from_secs(10));
+        let (login, passcode) = (&self.login, &self.passcode);
+        if self.addr.contains("://") {
+            #[cfg(feature = "tls")]
+            let options = match env::var("STOMP_LIVE_CA") {
+                Ok(ca) => options.tls(iridium_stomp::TlsOptions::new().ca_file(ca)),
+                Err(_) => options,
+            };
+            Connection::connect_url(&self.addr, login, passcode, "5000,5000", options).await
+        } else {
+            Connection::connect_with_options(&self.addr, login, passcode, "5000,5000", options)
+                .await
+        }
         .expect("connect")
     }
 

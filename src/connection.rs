@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::net::TcpStream;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio_util::codec::Framed;
 
@@ -12,6 +11,7 @@ use crate::codec::{StompCodec, StompItem};
 use crate::frame::Frame;
 use crate::parser::DEFAULT_MAX_FRAME_SIZE;
 use crate::subscription::SubscriptionEnd;
+use crate::transport::{BoxedStream, BrokerUrl, Target};
 
 /// Configuration for STOMP heartbeat intervals.
 ///
@@ -417,6 +417,18 @@ pub enum ConnError {
     /// a `message-id` header, so there is nothing to acknowledge it by.
     #[error("frame has no `ack` or `message-id` header to acknowledge")]
     MissingAckId,
+    /// The URL given to [`Connection::connect_url`] cannot be used.
+    #[error("invalid broker URL: {0}")]
+    InvalidUrl(String),
+    /// TLS could not be set up, or a certificate was refused.
+    ///
+    /// Either a file named in the TLS options is unusable, or the broker's
+    /// certificate was not accepted, or the broker did not accept the
+    /// client's. Connecting again would end the same way, so on the first
+    /// connection this is returned at once rather than retried. Other TLS
+    /// failures are [`ConnError::Io`].
+    #[error("tls error: {0}")]
+    Tls(String),
 }
 
 /// Represents an ERROR frame received from the STOMP server.
@@ -672,8 +684,8 @@ pub struct ConnectOptions {
     /// broker cannot exhaust client memory or panic the decoder.
     pub max_frame_size: Option<usize>,
 
-    /// How long one connection attempt — the TCP connect, the CONNECT frame
-    /// and the wait for CONNECTED — may take before it counts as failed and
+    /// How long one connection attempt — the TCP connect, any TLS handshake,
+    /// the CONNECT frame and the wait for CONNECTED — may take before it counts as failed and
     /// is retried with backoff. Applies to the first connection and to every
     /// reconnect. Defaults to [`Connection::DEFAULT_HANDSHAKE_TIMEOUT`] if
     /// not set.
@@ -683,12 +695,18 @@ pub struct ConnectOptions {
     /// is treated as dead and re-established. Defaults to
     /// [`Connection::DEFAULT_WRITE_TIMEOUT`] if not set.
     pub write_timeout: Option<Duration>,
+
+    /// TLS settings for a `stomps://` URL. Only
+    /// [`Connection::connect_url`] can use them; without them a `stomps://`
+    /// connection uses the defaults.
+    #[cfg(feature = "tls")]
+    pub tls: Option<crate::TlsOptions>,
 }
 
 impl std::fmt::Debug for ConnectOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnectOptions")
-            .field("accept_version", &self.accept_version)
+        let mut s = f.debug_struct("ConnectOptions");
+        s.field("accept_version", &self.accept_version)
             .field("client_id", &self.client_id)
             .field("host", &self.host)
             .field("headers", &self.headers)
@@ -700,8 +718,10 @@ impl std::fmt::Debug for ConnectOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("max_frame_size", &self.max_frame_size)
             .field("handshake_timeout", &self.handshake_timeout)
-            .field("write_timeout", &self.write_timeout)
-            .finish()
+            .field("write_timeout", &self.write_timeout);
+        #[cfg(feature = "tls")]
+        s.field("tls", &self.tls);
+        s.finish()
     }
 }
 
@@ -808,8 +828,8 @@ impl ConnectOptions {
 
     /// Bound a single connection attempt (builder style).
     ///
-    /// One attempt is the TCP connect, the CONNECT frame and the wait for the
-    /// broker's CONNECTED. Something that accepts the connection and then
+    /// One attempt is the TCP connect, any TLS handshake, the CONNECT frame
+    /// and the wait for the broker's CONNECTED. Something that accepts the connection and then
     /// says nothing — a broker that is still starting, a load balancer with
     /// no healthy backend — would otherwise hold the attempt open for good,
     /// and the client would never back off and try again. When the bound
@@ -852,6 +872,18 @@ impl ConnectOptions {
     /// ```
     pub fn write_timeout(mut self, timeout: Duration) -> Self {
         self.write_timeout = Some(timeout);
+        self
+    }
+
+    /// Set how a `stomps://` connection uses TLS (builder style).
+    ///
+    /// Only needed to change the defaults, which trust the system's
+    /// certificate authorities. Connecting with these set and anything but a
+    /// `stomps://` URL fails, rather than silently sending the passcode in
+    /// the clear.
+    #[cfg(feature = "tls")]
+    pub fn tls(mut self, tls: crate::TlsOptions) -> Self {
+        self.tls = Some(tls);
         self
     }
 
@@ -1192,7 +1224,7 @@ async fn settle_receipt(
 /// What the background task needs to make a connection, the first one and
 /// every one after it.
 struct ConnectParams {
-    addr: String,
+    target: Target,
     accept_version: String,
     host: String,
     login: String,
@@ -1207,7 +1239,7 @@ struct ConnectParams {
 /// The transport once the STOMP handshake is done, with the negotiated
 /// heartbeat intervals: (framed, send interval, receive interval).
 type Established = (
-    Framed<TcpStream, StompCodec>,
+    Framed<BoxedStream, StompCodec>,
     Option<Duration>,
     Option<Duration>,
 );
@@ -1295,6 +1327,17 @@ async fn settle_unsubscribe(
         "subscription is not this connection's to withdraw (never made on it, or withdrawn already); not sending its UNSUBSCRIBE",
     );
     false
+}
+
+/// Close the transport, without waiting on a broker that has stopped reading.
+/// Over TLS closing is itself a write (`close_notify`), which a full socket
+/// buffer would hold up for good. The socket is dropped right after this, so
+/// giving up costs only the goodbye.
+async fn close_transport<S>(sink: &mut S)
+where
+    S: futures::Sink<StompItem, Error = std::io::Error> + Unpin,
+{
+    let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
 }
 
 /// How a write to the broker ended.
@@ -1599,6 +1642,114 @@ impl Connection {
         client_hb: &str,
         options: ConnectOptions,
     ) -> Result<Self, ConnError> {
+        #[cfg(feature = "tls")]
+        if options.tls.is_some() {
+            return Err(ConnError::Tls(
+                "TLS options need a stomps:// URL, given to connect_url".into(),
+            ));
+        }
+        let target = Target {
+            addr: addr.to_string(),
+            #[cfg(feature = "tls")]
+            tls: None,
+        };
+        Self::connect_to(target, login, passcode, client_hb, options).await
+    }
+
+    /// Establish a connection to the broker at `url`, whose scheme picks the
+    /// transport.
+    ///
+    /// | URL | Transport | Default port |
+    /// |-----|-----------|--------------|
+    /// | `stomp://host[:port]` | plain TCP | 61613 |
+    /// | `stomps://host[:port]` | TLS (needs the `tls` feature) | 61614 |
+    ///
+    /// An IPv6 address goes in brackets: `stomps://[::1]:61614`. Credentials
+    /// in the URL are refused; pass them as `login` and `passcode`. The host
+    /// in the URL is not sent as the STOMP `host` header, which names a
+    /// virtual host; set that with [`ConnectOptions::host`].
+    ///
+    /// Everything else, including retries and reconnection, is as for
+    /// [`connect_with_options`](Self::connect_with_options). A reconnect uses
+    /// the same transport.
+    ///
+    /// # Errors
+    ///
+    /// As for `connect_with_options`, and also immediately, without a retry:
+    /// - [`ConnError::InvalidUrl`] if the URL cannot be used
+    /// - [`ConnError::Tls`] if TLS cannot be set up, or a certificate is
+    ///   refused by either side
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use iridium_stomp::{ConnectOptions, Connection};
+    ///
+    /// # async fn example() -> Result<(), iridium_stomp::ConnError> {
+    /// let conn = Connection::connect_url(
+    ///     "stomps://broker.example.com",
+    ///     "user",
+    ///     "passcode",
+    ///     Connection::DEFAULT_HEARTBEAT,
+    ///     ConnectOptions::new(),
+    /// ).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn connect_url(
+        url: &str,
+        login: &str,
+        passcode: &str,
+        client_hb: &str,
+        options: ConnectOptions,
+    ) -> Result<Self, ConnError> {
+        let url = BrokerUrl::parse(url)?;
+        if !url.tls {
+            return Self::connect_with_options(&url.addr(), login, passcode, client_hb, options)
+                .await;
+        }
+        #[cfg(not(feature = "tls"))]
+        return Err(ConnError::InvalidUrl(
+            "stomps:// needs iridium-stomp built with its `tls` feature".into(),
+        ));
+        #[cfg(feature = "tls")]
+        {
+            let mut options = options;
+            let tls = options.tls.take().unwrap_or_default();
+            let preparing = crate::tls::TlsClient::new(tls, &url.host);
+            // Reading certificates counts against `connect_timeout`; what is
+            // left of it bounds the connecting.
+            let tls = match options.connect_timeout {
+                Some(limit) => {
+                    let start = tokio::time::Instant::now();
+                    let tls = tokio::time::timeout(limit, preparing).await.map_err(|_| {
+                        ConnError::Io(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("reading TLS certificates took longer than {limit:?}"),
+                        ))
+                    })??;
+                    options.connect_timeout = Some(limit.saturating_sub(start.elapsed()));
+                    tls
+                }
+                None => preparing.await?,
+            };
+            let target = Target {
+                addr: url.addr(),
+                tls: Some(tls),
+            };
+            Self::connect_to(target, login, passcode, client_hb, options).await
+        }
+    }
+
+    /// Connect to `target` and start the background task. What the public
+    /// constructors come down to.
+    async fn connect_to(
+        target: Target,
+        login: &str,
+        passcode: &str,
+        client_hb: &str,
+        options: ConnectOptions,
+    ) -> Result<Self, ConnError> {
         let (out_tx, mut out_rx) = mpsc::channel::<Outbound>(32);
         let (in_tx, in_rx) = mpsc::channel::<Frame>(32);
         let subscriptions: Arc<Mutex<Subscriptions>> = Arc::new(Mutex::new(HashMap::new()));
@@ -1614,7 +1765,7 @@ impl Connection {
         let write_timeout = options.write_timeout.unwrap_or(Self::DEFAULT_WRITE_TIMEOUT);
         // Owned by the background task once the first connection is made.
         let params = ConnectParams {
-            addr: addr.to_string(),
+            target,
             accept_version: options.accept_version.unwrap_or_else(|| "1.2".to_string()),
             host: options.host.unwrap_or_else(|| "/".to_string()),
             login: login.to_string(),
@@ -1632,7 +1783,8 @@ impl Connection {
         // background task. Retries with exponential backoff on I/O and
         // protocol errors (broker unreachable, silent, or crashing
         // mid-handshake) using the same strategy as reconnection. Only
-        // ServerRejected (authentication failure) fails immediately.
+        // ServerRejected (authentication failure) and Tls (a certificate
+        // refused) fail immediately.
         //
         // `last_err` remembers the most recent failure so that, if a
         // `connect_timeout` bound elapses, the caller gets that error rather
@@ -1644,16 +1796,17 @@ impl Connection {
             loop {
                 match Self::establish(&params).await {
                     Ok(established) => {
-                        tracing::info!(addr = %params.addr, "connected to broker");
+                        tracing::info!(addr = %params.target.addr, "connected to broker");
                         return Ok::<_, ConnError>(established);
                     }
-                    // Auth errors fail immediately — bad config should not be retried
-                    Err(e @ ConnError::ServerRejected(_)) => {
+                    // Auth and certificate errors fail immediately — bad
+                    // config should not be retried
+                    Err(e @ (ConnError::ServerRejected(_) | ConnError::Tls(_))) => {
                         return Err(e);
                     }
                     Err(e) => {
                         tracing::warn!(
-                            addr = %params.addr,
+                            addr = %params.target.addr,
                             error = %e,
                             backoff_secs,
                             "initial connect failed, retrying in {}s",
@@ -1678,7 +1831,10 @@ impl Connection {
                     return Err(last_err.unwrap_or_else(|| {
                         ConnError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
-                            format!("connect to {} timed out after {:?}", params.addr, timeout),
+                            format!(
+                                "connect to {} timed out after {:?}",
+                                params.target.addr, timeout
+                            ),
                         ))
                     }));
                 }
@@ -1755,14 +1911,14 @@ impl Connection {
                     };
                     match attempt {
                         Ok((framed, si, ri)) => {
-                            tracing::info!(addr = %params.addr, "reconnected to broker");
+                            tracing::info!(addr = %params.target.addr, "reconnected to broker");
                             current_send_interval = si;
                             current_recv_interval = ri;
                             (framed, true)
                         }
                         Err(e) => {
                             tracing::warn!(
-                                addr = %params.addr,
+                                addr = %params.target.addr,
                                 error = %e,
                                 backoff_secs,
                                 "reconnect failed, retrying in {}s",
@@ -1895,7 +2051,7 @@ impl Connection {
                     // proved itself.
                     let watchdog = if read_ahead.is_none() { rx_dead } else { None };
                     tokio::select! {
-                        _ = shutdown_sub.recv() => { let _ = sink.close().await; shutting_down = true; break 'conn; }
+                        _ = shutdown_sub.recv() => { close_transport(&mut sink).await; shutting_down = true; break 'conn; }
                         maybe = out_rx.recv() => {
                             match maybe {
                                 Some(out) => {
@@ -2337,10 +2493,10 @@ impl Connection {
                                 continue 'conn;
                             }
                             tracing::warn!(
-                                addr = %params.addr,
+                                addr = %params.target.addr,
                                 "nothing received from broker for twice the heartbeat interval; dropping the connection",
                             );
-                            let _ = sink.close().await;
+                            close_transport(&mut sink).await;
                             break 'conn;
                         }
                     }
@@ -2373,7 +2529,7 @@ impl Connection {
                     // Connection was stable — reset backoff
                     backoff_secs = 1;
                     tracing::info!(
-                        addr = %params.addr,
+                        addr = %params.target.addr,
                         stable_secs = stable_duration.as_secs(),
                         "connection dropped after stable session, reconnecting in 1s",
                     );
@@ -2381,7 +2537,7 @@ impl Connection {
                     // Connection died quickly — increase backoff
                     backoff_secs = (backoff_secs * 2).min(30);
                     tracing::warn!(
-                        addr = %params.addr,
+                        addr = %params.target.addr,
                         stable_secs = stable_duration.as_secs(),
                         backoff_secs,
                         "connection dropped quickly, reconnecting in {}s",
@@ -2421,12 +2577,12 @@ impl Connection {
         })
     }
 
-    /// Make one connection attempt: TCP connect, CONNECT, and the wait for
+    /// Make one connection attempt: open the transport, CONNECT, and the wait for
     /// CONNECTED, all within the handshake timeout. Used for the first
     /// connection and for every reconnect, so the two cannot drift apart.
     async fn establish(params: &ConnectParams) -> Result<Established, ConnError> {
         let attempt = async {
-            let stream = TcpStream::connect(&params.addr).await?;
+            let stream = params.target.open().await?;
             let mut framed = Framed::new(
                 stream,
                 StompCodec::with_max_frame_size(params.max_frame_size),
@@ -2448,12 +2604,15 @@ impl Connection {
             Ok((framed, send_interval, recv_interval))
         };
         match tokio::time::timeout(params.handshake_timeout, attempt).await {
+            #[cfg(feature = "tls")]
+            Ok(result) => result.map_err(crate::tls::surface_refused_cert),
+            #[cfg(not(feature = "tls"))]
             Ok(result) => result,
             Err(_elapsed) => Err(ConnError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!(
                     "no CONNECTED from {} within {:?}",
-                    params.addr, params.handshake_timeout
+                    params.target.addr, params.handshake_timeout
                 ),
             ))),
         }
@@ -2504,7 +2663,7 @@ impl Connection {
     /// Returns the server's heartbeat header value on success, or an error
     /// if the server sends an ERROR frame or closes the connection.
     async fn await_connected_response(
-        framed: &mut Framed<TcpStream, StompCodec>,
+        framed: &mut Framed<BoxedStream, StompCodec>,
     ) -> Result<String, ConnError> {
         loop {
             match framed.next().await {
@@ -4199,6 +4358,18 @@ mod tests {
 
         let _ = conn.close().await;
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_does_not_wait_on_a_peer_that_stopped_reading() {
+        let (ours, _theirs) = tokio::io::duplex(1);
+        let mut wire = Framed::new(ours, StompCodec::new());
+        wire.feed(StompItem::Frame(Frame::new("SEND")))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), close_transport(&mut wire))
+            .await
+            .expect("the close was held up");
     }
 
     #[test]

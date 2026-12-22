@@ -4,7 +4,7 @@
 //! exists so a script can publish a message and learn from the exit code
 //! whether the broker took it, without driving the REPL through a pipe.
 
-use iridium_stomp::{Connection, Frame};
+use iridium_stomp::Frame;
 use std::time::Duration;
 
 use super::args::Cli;
@@ -36,27 +36,19 @@ pub async fn run(cli: &Cli, destination: &str, body: &str) -> Result<(), (String
     // `Connection::connect` retries an unreachable broker indefinitely, which is
     // right for a long-lived service and wrong for a script: without this bound
     // a --send at a dead broker would never return. See issue #68.
-    let conn = tokio::time::timeout(
-        timeout,
-        Connection::connect_with_options(
-            &cli.address,
-            &cli.login,
-            &cli.passcode,
-            &cli.heartbeat,
-            options,
-        ),
-    )
-    .await
-    .map_err(|_| {
-        (
-            format!(
-                "Timed out after {}s connecting to {}",
-                cli.timeout, cli.address
-            ),
-            exit_codes::NETWORK_ERROR,
-        )
-    })?
-    .map_err(|e| format_connection_error_pub(&e, &cli.address))?;
+    let conn = tokio::time::timeout(timeout, cli.connect(options))
+        .await
+        .map_err(|_| {
+            (
+                format!(
+                    "Timed out after {}s connecting to {}",
+                    cli.timeout,
+                    cli.display_address()
+                ),
+                exit_codes::NETWORK_ERROR,
+            )
+        })?
+        .map_err(|e| format_connection_error_pub(&e, &cli.display_address()))?;
 
     let frame = Frame::new("SEND")
         .header("destination", destination)
@@ -68,7 +60,7 @@ pub async fn run(cli: &Cli, destination: &str, body: &str) -> Result<(), (String
     let sent = conn
         .send_frame_confirmed(frame, timeout)
         .await
-        .map_err(|e| format_connection_error_pub(&e, &cli.address));
+        .map_err(|e| format_connection_error_pub(&e, &cli.display_address()));
 
     // Disconnect cleanly whatever the send did, but let the send's outcome win:
     // it is what the caller asked about.

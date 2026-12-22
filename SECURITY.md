@@ -39,6 +39,8 @@ network, is a realistic threat model.
 - Header parsing or escaping flaws that let an attacker inject or forge
   headers.
 - Integer overflow or truncation in `content-length` handling.
+- A `stomps://` connection that accepts a certificate it should not, or
+  falls back to plaintext.
 
 **Existing hardening.** The codec bounds decoding by `max_frame_size`
 and rejects oversized frames on total wire size, not just on the
@@ -53,11 +55,12 @@ issues would have to come from a dependency rather than from this code.
 
 ## Out of scope
 
-**Transport encryption.** This crate speaks plaintext TCP and has no TLS
-support. That's a known limitation, not a vulnerability — reports that
-amount to "traffic is unencrypted" will be closed as such. If you need
-encryption today, terminate TLS in front of the client with a proxy or
-tunnel.
+**Plaintext connections.** `connect`, `connect_with_options` and
+`stomp://` URLs speak plaintext TCP by design. Reports that amount to
+"traffic is unencrypted" on those will be closed as such; use a
+`stomps://` URL with the `tls` feature. The same goes for a connection
+made with `TlsOptions::danger_accept_invalid_certs`, which does what it
+says.
 
 Also out of scope: weaknesses in the broker itself, credentials you've
 placed in your own configuration, and anything requiring an attacker to

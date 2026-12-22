@@ -9,7 +9,7 @@ use super::state::{SharedState, new_shared_state};
 
 /// Run the CLI in plain (non-TUI) mode
 pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
-    println!("Connecting to {}...", cli.address);
+    println!("Connecting to {}...", cli.display_address());
 
     // Parse heartbeat to get interval for state
     let hb_parts: Vec<&str> = cli.heartbeat.split(',').collect();
@@ -28,20 +28,15 @@ pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
         .heartbeat_notify(hb_tx)
         .connect_timeout(std::time::Duration::from_secs(cli.timeout));
 
-    let conn = Connection::connect_with_options(
-        &cli.address,
-        &cli.login,
-        &cli.passcode,
-        &cli.heartbeat,
-        options,
-    )
-    .await
-    .map_err(|e| format_connection_error(&e, &cli.address))?;
+    let conn = cli
+        .connect(options)
+        .await
+        .map_err(|e| format_connection_error(&e, &cli.display_address()))?;
 
     println!("Connected.");
 
     // Create shared state
-    let state = new_shared_state(cli.address.clone(), cli.login.clone(), hb_interval);
+    let state = new_shared_state(cli.display_address(), cli.login.clone(), hb_interval);
 
     // Channel for new subscription requests
     let (sub_tx, mut sub_rx) = mpsc::channel::<String>(16);
@@ -270,6 +265,10 @@ pub fn format_connection_error_pub(err: &ConnError, address: &str) -> (String, u
         ConnError::ReceiptTimeout(id) => (
             format!("Receipt timeout: {}", id),
             super::exit_codes::PROTOCOL_ERROR,
+        ),
+        ConnError::Tls(msg) => (
+            format!("TLS failed: {}", msg),
+            super::exit_codes::NETWORK_ERROR,
         ),
         // `ConnError` is non-exhaustive: a kind added later still gets a
         // message and a non-zero exit.

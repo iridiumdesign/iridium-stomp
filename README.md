@@ -51,8 +51,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 The minimum supported Rust version is 1.88. The default feature set is empty;
 the `cli` feature builds the [`stomp` command-line client](#cli).
 
-The connection is plain TCP. There is no TLS support yet, so credentials and
-messages cross the network unencrypted; see [Security](#security).
+By default the connection is plain TCP, so credentials and messages cross the
+network unencrypted. The `tls` feature adds [`stomps://`](#tls).
 
 ## Quick Start
 
@@ -233,6 +233,45 @@ tokio::spawn(async move {
     conn2.send_frame(some_frame).await.unwrap();
 });
 ```
+
+### TLS
+
+Enable the `tls` feature and connect with a `stomps://` URL. The port defaults
+to 61614:
+
+```toml
+iridium-stomp = { version = "0.6", features = ["tls"] }
+```
+
+```rust,ignore
+use iridium_stomp::{ConnectOptions, Connection, TlsOptions};
+
+// Only needed for a private CA or mutual TLS. By default the operating
+// system's certificate authorities are trusted.
+let tls = TlsOptions::new()
+    .ca_file("corp-ca.pem")
+    .client_cert("client.pem", "client.key");
+
+let conn = Connection::connect_url(
+    "stomps://broker.example.com:61614",
+    login,
+    passcode,
+    Connection::DEFAULT_HEARTBEAT,
+    ConnectOptions::new().tls(tls),
+).await?;
+```
+
+Reconnects use TLS too. If either side refuses the other's certificate, the
+first connection fails at once with `ConnError::Tls` instead of retrying.
+`TlsOptions::server_name` covers a broker reached under another name than its
+certificate's. TLS is provided by `rustls`, with `aws-lc-rs`, which needs a C
+compiler to build.
+
+Hybrid post-quantum key exchange (X25519MLKEM768) is used when the broker
+supports it, and classical key exchange when it does not. Each connection logs
+which it got, in the `key_exchange` field of the `TLS established` event.
+
+`connect_url` also takes `stomp://` for plain TCP, with or without the feature.
 
 ### Custom CONNECT Headers
 
@@ -466,6 +505,9 @@ stomp -s /queue/orders -s /queue/notifications
 # Enable TUI mode for live monitoring
 stomp --tui -a 127.0.0.1:61613 -s /topic/events
 
+# Connect over TLS (install with --features cli,tls)
+stomp -a stomps://broker.example.com:61614 -s /queue/events
+
 # Send one message and exit; the exit code says whether the broker took it
 stomp -a 127.0.0.1:61613 --send /queue/test 'hello'
 ```
@@ -572,7 +614,8 @@ cargo test --test liveness          # Silent, stalled and unresponsive brokers
 cargo test --test resubscribe       # SUBSCRIBE/UNSUBSCRIBE across a reconnect
 ```
 
-The CLI's own tests need its feature: `cargo test --features cli`.
+The CLI's own tests and the TLS ones need their features:
+`cargo test --features cli,tls`.
 
 ### Against a Real Broker
 
@@ -633,10 +676,11 @@ The smoke test is skipped by default unless `RUN_STOMP_SMOKE=1` is set, since it
 
 ## Security
 
-- **No TLS.** The client speaks plaintext TCP. Logins, passcodes and message
-  bodies are readable by anything on the network path. Until TLS lands
-  ([#94](https://github.com/iridiumdesign/iridium-stomp/issues/94)), terminate
-  it in front of the client with a tunnel or sidecar such as `stunnel`.
+- **TLS is opt-in.** `connect`, `connect_with_options` and `stomp://` URLs speak
+  plaintext TCP: logins, passcodes and message bodies are readable by anything
+  on the network path. Use a [`stomps://` URL](#tls) across any network you do
+  not control. The broker's certificate is verified unless you call
+  `TlsOptions::danger_accept_invalid_certs`, which is for development only.
 - **The broker is treated as untrusted input.** Inbound frames are bounded by
   `ConnectOptions::max_frame_size` (16 MiB by default), so an oversized or
   never-ending frame is rejected rather than buffered. The crate contains no
