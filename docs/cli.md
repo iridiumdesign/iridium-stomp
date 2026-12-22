@@ -14,7 +14,8 @@ Install from crates.io:
 cargo install iridium-stomp --features cli
 ```
 
-For brokers that use TLS, install with `--features cli,tls`.
+For brokers reached over TLS or WebSocket, install with
+`--features cli,tls,ws`.
 
 Or run from source:
 
@@ -28,7 +29,7 @@ cargo run --features cli --bin stomp -- --help
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-a, --address` | `127.0.0.1:61613` | Broker address: `host:port`, or a `stomp://` or `stomps://` URL. See [TLS](#tls). |
+| `-a, --address` | `127.0.0.1:61613` | Broker address: `host:port`, or a `stomp://`, `stomps://`, `ws://` or `wss://` URL. See [TLS](#tls) and [WebSocket](#websocket). |
 | `-l, --login` | `guest` | STOMP login username |
 | `-p, --passcode` | `guest` | STOMP passcode. Given on the command line, it is visible in the process list and in shell history. |
 | `--heartbeat` | `10000,10000` | Heartbeat intervals in milliseconds (send,receive) |
@@ -76,6 +77,17 @@ place of the system's list:
 SSL_CERT_FILE=corp-ca.pem stomp -a stomps://broker.internal -s /queue/orders
 ```
 
+### WebSocket
+
+A `ws://` or `wss://` address connects over WebSocket, on port 80 or 443
+unless it names another. It needs a build with the `ws` feature, and `wss://`
+the `tls` feature too. The path depends on the broker; see
+[websocket.md](websocket.md).
+
+```bash
+stomp -a ws://rabbit.example.com:15674/ws -s /queue/orders
+```
+
 ---
 
 ## One-shot send
@@ -100,7 +112,7 @@ fi
 | Exit | Meaning |
 |------|---------|
 | 0 | The broker confirmed the message |
-| 1 | Could not reach the broker within `--timeout`, or its certificate was refused |
+| 1 | Could not reach the broker within `--timeout`, or a TLS certificate or the WebSocket upgrade was refused |
 | 3 | The broker did not answer within `--timeout`, or the destination was malformed |
 | 4 | The broker rejected the message (permissions, unknown destination) |
 
@@ -260,7 +272,7 @@ The `--summary` flag prints the session summary automatically on exit.
 | Code | Name | Meaning |
 |------|------|---------|
 | 0 | SUCCESS | Normal exit |
-| 1 | NETWORK_ERROR | Connection refused, timeout, network failure, or a TLS certificate refused |
+| 1 | NETWORK_ERROR | Connection refused, timeout, network failure, or a TLS certificate or WebSocket upgrade refused |
 | 2 | AUTH_ERROR | Authentication failed (bad credentials) |
 | 3 | PROTOCOL_ERROR | Unexpected server response, protocol violation, or a `--send` the broker never answered |
 | 4 | FRAME_REJECTED | The broker refused a `--send` message (it answered the receipt request with an ERROR) |

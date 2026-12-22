@@ -1,5 +1,5 @@
-//! `Connection::connect_url` where no TLS is involved. `tests/tls.rs` has the
-//! rest.
+//! `Connection::connect_url` over plain TCP. `tests/tls.rs` and `tests/ws.rs`
+//! have the rest.
 
 use std::time::Duration;
 
@@ -37,6 +37,18 @@ async fn a_bad_url_fails_at_once() {
         Connection::connect_url("http://localhost", "u", "p", "0,0", ConnectOptions::new());
     let result = timeout(Duration::from_secs(5), connecting).await.unwrap();
     assert!(matches!(result, Err(ConnError::InvalidUrl(_))));
+}
+
+#[cfg(not(feature = "ws"))]
+#[tokio::test]
+async fn ws_without_the_feature_says_so() {
+    let connecting =
+        Connection::connect_url("ws://localhost", "u", "p", "0,0", ConnectOptions::new());
+    let result = timeout(Duration::from_secs(5), connecting).await.unwrap();
+    let Err(ConnError::InvalidUrl(message)) = result else {
+        panic!("ws:// was accepted without WebSocket support");
+    };
+    assert!(message.contains("`ws` feature"), "{message}");
 }
 
 #[cfg(not(feature = "tls"))]

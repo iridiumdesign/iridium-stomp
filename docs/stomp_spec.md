@@ -157,4 +157,4 @@ iridium-stomp implements the core STOMP 1.2 client features:
 | Automatic reconnection with resubscription | Yes |
 | Transactions (BEGIN / COMMIT / ABORT) | Yes |
 | TLS (`stomps://`) | Yes, with the `tls` feature |
-| STOMP over WebSocket | No ([#113](https://github.com/iridiumdesign/iridium-stomp/issues/113)) |
+| STOMP over WebSocket (`ws://`, `wss://`) | Yes, with the `ws` feature; see [websocket.md](websocket.md) |

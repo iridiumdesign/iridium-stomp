@@ -26,6 +26,7 @@ all-features = true
 default = []
 cli = ["clap", "ratatui", "crossterm", "chrono"]
 tls = ["tokio-rustls", "rustls-native-certs"]
+ws = ["tokio-tungstenite"]
 
 [[bin]]
 name = "stomp"
@@ -36,7 +37,7 @@ required-features = ["cli"]
 
 # Async runtime and utilities
 tokio = { version = "1.38", features = ["net", "time", "rt-multi-thread", "sync", "macros", "io-std", "io-util", "signal"] }
-bytes = "1"
+bytes = "1.9"
 tokio-util = { version = "0.7", features = ["codec"] }
 futures = "0.3"
 thiserror = "1.0.2"
@@ -47,6 +48,10 @@ tracing = "0.1.6"
 # install a provider of its own.
 tokio-rustls = { version = "0.26.2", optional = true, default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 rustls-native-certs = { version = "0.8", optional = true }
+
+# WebSocket (optional). Only the handshake: the stream, with TLS or without,
+# is opened here.
+tokio-tungstenite = { version = "0.30", optional = true, default-features = false, features = ["handshake"] }
 
 # CLI (optional)
 clap = { version = "4", features = ["derive"], optional = true }

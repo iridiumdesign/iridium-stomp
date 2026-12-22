@@ -6,9 +6,11 @@ use iridium_stomp::{ConnError, ConnectOptions, Connection};
 #[command(version)]
 #[command(about = "Interactive STOMP client CLI")]
 pub struct Cli {
-    /// STOMP broker address: host:port, or a stomp:// or stomps:// (TLS) URL.
+    /// STOMP broker address: host:port, or a stomp://, stomps:// (TLS), ws://
+    /// or wss:// (WebSocket) URL.
     ///
-    /// stomps:// needs a build with the `tls` feature. It trusts the system's
+    /// stomps:// and wss:// need a build with the `tls` feature, ws:// and
+    /// wss:// one with the `ws` feature. TLS trusts the system's
     /// certificate authorities, or those in the file SSL_CERT_FILE names.
     #[arg(short, long, default_value = "127.0.0.1:61613")]
     pub address: String,
@@ -77,8 +79,9 @@ impl Cli {
         }
     }
 
-    /// The address as it may be shown: without any credentials. They do not
-    /// belong in it and are refused, but by then it has been printed.
+    /// The address as it may be shown: without any credentials, which do not
+    /// belong in it and are refused, but by then it has been printed; and
+    /// without a query, which may hold a token.
     pub fn display_address(&self) -> String {
         let (scheme, rest) = match self.address.split_once("://") {
             Some((scheme, rest)) => (format!("{scheme}://"), rest),
@@ -86,6 +89,7 @@ impl Cli {
         };
         // The last `@`: a passcode may contain one.
         let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+        let rest = rest.split_once('?').map_or(rest, |(shown, _)| shown);
         format!("{scheme}{rest}")
     }
 
@@ -112,6 +116,7 @@ mod tests {
             ("stomps://alice:secret@broker", "stomps://broker"),
             ("stomps://alice:se@cret@broker", "stomps://broker"),
             ("alice:secret@broker:61613", "broker:61613"),
+            ("wss://broker/ws?token=secret", "wss://broker/ws"),
         ] {
             let cli = Cli::parse_from(["stomp", "-a", given]);
             assert_eq!(cli.display_address(), shown);

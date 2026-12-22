@@ -52,7 +52,8 @@ The minimum supported Rust version is 1.88. The default feature set is empty;
 the `cli` feature builds the [`stomp` command-line client](#cli).
 
 By default the connection is plain TCP, so credentials and messages cross the
-network unencrypted. The `tls` feature adds [`stomps://`](#tls).
+network unencrypted. The `tls` feature adds [`stomps://`](#tls), and the `ws`
+feature adds [`ws://` and `wss://`](#websocket).
 
 ## Quick Start
 
@@ -109,7 +110,7 @@ For a deeper understanding, read the docs in this order:
 
 1. **[STOMP 1.2 overview](docs/stomp_spec.md)** — protocol concepts (frames, commands, ack modes)
 2. **[Subscriber guide](docs/subscriber-guide.md)** — full tutorial covering connect, subscribe, ack, reconnect, and error handling
-3. **Reference docs** — [subscriptions](docs/subscriptions.md), [durable subscriptions](docs/durable_subscriptions.md), [heartbeats](docs/heartbeats.md)
+3. **Reference docs** — [subscriptions](docs/subscriptions.md), [durable subscriptions](docs/durable_subscriptions.md), [heartbeats](docs/heartbeats.md), [WebSocket](docs/websocket.md)
 
 ### Examples
 
@@ -272,6 +273,25 @@ supports it, and classical key exchange when it does not. Each connection logs
 which it got, in the `key_exchange` field of the `TLS established` event.
 
 `connect_url` also takes `stomp://` for plain TCP, with or without the feature.
+
+### WebSocket
+
+For brokers reached over HTTP, enable the `ws` feature and use a `ws://` URL, or
+`wss://` with the `tls` feature as well:
+
+```rust,ignore
+let conn = Connection::connect_url(
+    "wss://broker.example.com/ws",
+    login,
+    passcode,
+    Connection::DEFAULT_HEARTBEAT,
+    ConnectOptions::new(),
+).await?;
+```
+
+`WsOptions` adds headers to the upgrade request. Brokers differ over
+WebSocket, and binary bodies need care on both RabbitMQ and ActiveMQ Classic:
+see [docs/websocket.md](docs/websocket.md) before sending any.
 
 ### Custom CONNECT Headers
 
@@ -505,8 +525,9 @@ stomp -s /queue/orders -s /queue/notifications
 # Enable TUI mode for live monitoring
 stomp --tui -a 127.0.0.1:61613 -s /topic/events
 
-# Connect over TLS (install with --features cli,tls)
+# Connect over TLS or WebSocket (install with --features cli,tls,ws)
 stomp -a stomps://broker.example.com:61614 -s /queue/events
+stomp -a wss://broker.example.com/ws -s /queue/events
 
 # Send one message and exit; the exit code says whether the broker took it
 stomp -a 127.0.0.1:61613 --send /queue/test 'hello'
@@ -614,8 +635,8 @@ cargo test --test liveness          # Silent, stalled and unresponsive brokers
 cargo test --test resubscribe       # SUBSCRIBE/UNSUBSCRIBE across a reconnect
 ```
 
-The CLI's own tests and the TLS ones need their features:
-`cargo test --features cli,tls`.
+The CLI's own tests and the TLS and WebSocket ones need their features:
+`cargo test --features cli,tls,ws`.
 
 ### Against a Real Broker
 
@@ -676,9 +697,9 @@ The smoke test is skipped by default unless `RUN_STOMP_SMOKE=1` is set, since it
 
 ## Security
 
-- **TLS is opt-in.** `connect`, `connect_with_options` and `stomp://` URLs speak
-  plaintext TCP: logins, passcodes and message bodies are readable by anything
-  on the network path. Use a [`stomps://` URL](#tls) across any network you do
+- **TLS is opt-in.** `connect`, `connect_with_options`, and `stomp://` and
+  `ws://` URLs speak plaintext: logins, passcodes and message bodies are readable by anything
+  on the network path. Use a [`stomps://`](#tls) or `wss://` URL across any network you do
   not control. The broker's certificate is verified unless you call
   `TlsOptions::danger_accept_invalid_certs`, which is for development only.
 - **The broker is treated as untrusted input.** Inbound frames are bounded by

@@ -270,6 +270,10 @@ pub fn format_connection_error_pub(err: &ConnError, address: &str) -> (String, u
             format!("TLS failed: {}", msg),
             super::exit_codes::NETWORK_ERROR,
         ),
+        ConnError::WebSocket(msg) => (
+            format!("WebSocket failed: {}", msg),
+            super::exit_codes::NETWORK_ERROR,
+        ),
         // `ConnError` is non-exhaustive: a kind added later still gets a
         // message and a non-zero exit.
         other => (
