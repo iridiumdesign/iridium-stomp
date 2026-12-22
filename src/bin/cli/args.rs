@@ -77,6 +77,18 @@ impl Cli {
         }
     }
 
+    /// The address as it may be shown: without any credentials. They do not
+    /// belong in it and are refused, but by then it has been printed.
+    pub fn display_address(&self) -> String {
+        let (scheme, rest) = match self.address.split_once("://") {
+            Some((scheme, rest)) => (format!("{scheme}://"), rest),
+            None => (String::new(), self.address.as_str()),
+        };
+        // The last `@`: a passcode may contain one.
+        let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+        format!("{scheme}{rest}")
+    }
+
     /// Connect to the broker `--address` names, in whichever form it is given.
     pub async fn connect(&self, options: ConnectOptions) -> Result<Connection, ConnError> {
         let (addr, hb) = (&self.address, &self.heartbeat);
@@ -84,6 +96,25 @@ impl Cli {
             Connection::connect_url(addr, &self.login, &self.passcode, hb, options).await
         } else {
             Connection::connect_with_options(addr, &self.login, &self.passcode, hb, options).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_in_the_address_are_not_displayed() {
+        for (given, shown) in [
+            ("broker:61613", "broker:61613"),
+            ("stomps://broker:61614", "stomps://broker:61614"),
+            ("stomps://alice:secret@broker", "stomps://broker"),
+            ("stomps://alice:se@cret@broker", "stomps://broker"),
+            ("alice:secret@broker:61613", "broker:61613"),
+        ] {
+            let cli = Cli::parse_from(["stomp", "-a", given]);
+            assert_eq!(cli.display_address(), shown);
         }
     }
 }

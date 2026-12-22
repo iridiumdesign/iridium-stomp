@@ -9,7 +9,7 @@ use super::state::{SharedState, new_shared_state};
 
 /// Run the CLI in plain (non-TUI) mode
 pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
-    println!("Connecting to {}...", cli.address);
+    println!("Connecting to {}...", cli.display_address());
 
     // Parse heartbeat to get interval for state
     let hb_parts: Vec<&str> = cli.heartbeat.split(',').collect();
@@ -31,12 +31,12 @@ pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
     let conn = cli
         .connect(options)
         .await
-        .map_err(|e| format_connection_error(&e, &cli.address))?;
+        .map_err(|e| format_connection_error(&e, &cli.display_address()))?;
 
     println!("Connected.");
 
     // Create shared state
-    let state = new_shared_state(cli.address.clone(), cli.login.clone(), hb_interval);
+    let state = new_shared_state(cli.display_address(), cli.login.clone(), hb_interval);
 
     // Channel for new subscription requests
     let (sub_tx, mut sub_rx) = mpsc::channel::<String>(16);

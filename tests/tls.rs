@@ -330,3 +330,28 @@ async fn unusable_files_are_named_in_the_error() {
         .client_cert(pki.path("client.pem"), pki.path("server.key"));
     assert!(tls_error(connect(url, mismatched).await).contains("client.pem"));
 }
+
+/// A FIFO nobody writes to stands in for a certificate on a stalled network
+/// mount.
+#[cfg(unix)]
+#[tokio::test]
+async fn connect_timeout_covers_reading_the_certificates() {
+    let pki = Pki::new("slow", "localhost");
+    let fifo = pki.path("stalled.pem");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+
+    let options = ConnectOptions::new()
+        .tls(TlsOptions::new().ca_file(&fifo))
+        .connect_timeout(Duration::from_millis(200));
+    let connecting = Connection::connect_url("stomps://localhost:1", "u", "p", "0,0", options);
+    let result = timeout(Duration::from_secs(5), connecting).await;
+
+    // The read is still blocked. Were the runtime to wait for it on the way
+    // out, this test would never finish.
+    match result.expect("connect_timeout did not apply") {
+        Err(ConnError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::TimedOut),
+        Err(other) => panic!("expected a timeout, got {other:?}"),
+        Ok(_) => panic!("connected with no certificate to go on"),
+    }
+}

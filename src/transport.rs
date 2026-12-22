@@ -78,8 +78,9 @@ impl BrokerUrl {
         if host.is_empty() {
             return Err(invalid("the host is missing"));
         }
-        if host.contains(char::is_whitespace) {
-            return Err(invalid("the host contains whitespace"));
+        // No lookup of these can succeed, and a failed lookup is retried.
+        if host.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '[' | ']')) {
+            return Err(invalid("the host contains a character it cannot have"));
         }
 
         let port = match port {
@@ -176,6 +177,9 @@ mod tests {
             "stomp://[::1]61613",
             "stomp://[broker]:61613",
             "stomp://bro ker",
+            "stomp://broker]",
+            "stomp://bro[ker:61613",
+            "stomp://bro\0ker",
             "stomp://broker/path",
             "stomp://broker?x=y",
         ] {

@@ -127,10 +127,19 @@ impl TlsClient {
         let name = options.server_name.as_deref().unwrap_or(host).to_string();
         let server_name = ServerName::try_from(name)
             .map_err(|_| ConnError::Tls("the server name is not a valid DNS name or IP".into()))?;
-        // Reading the trust store is file I/O, and on some systems slow.
-        let config = tokio::task::spawn_blocking(move || client_config(&options))
+        // Reading the trust store is file I/O, and on some systems slow. On a
+        // thread of its own rather than `spawn_blocking`: the runtime waits
+        // for those when it shuts down, so a read that never returns would
+        // keep the process from exiting after `connect_timeout` gave up on it.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("stomp-tls-setup".into())
+            .spawn(move || {
+                let _ = tx.send(client_config(&options));
+            })?;
+        let config = rx
             .await
-            .map_err(|e| ConnError::Tls(format!("could not prepare TLS: {e}")))??;
+            .map_err(|_| ConnError::Tls("could not prepare TLS".into()))??;
         Ok(TlsClient {
             connector: TlsConnector::from(Arc::new(config)),
             server_name,

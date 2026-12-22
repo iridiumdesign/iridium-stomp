@@ -1716,9 +1716,26 @@ impl Connection {
         {
             let mut options = options;
             let tls = options.tls.take().unwrap_or_default();
+            let preparing = crate::tls::TlsClient::new(tls, &url.host);
+            // Reading certificates counts against `connect_timeout`; what is
+            // left of it bounds the connecting.
+            let tls = match options.connect_timeout {
+                Some(limit) => {
+                    let start = tokio::time::Instant::now();
+                    let tls = tokio::time::timeout(limit, preparing).await.map_err(|_| {
+                        ConnError::Io(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!("reading TLS certificates took longer than {limit:?}"),
+                        ))
+                    })??;
+                    options.connect_timeout = Some(limit.saturating_sub(start.elapsed()));
+                    tls
+                }
+                None => preparing.await?,
+            };
             let target = Target {
                 addr: url.addr(),
-                tls: Some(crate::tls::TlsClient::new(tls, &url.host).await?),
+                tls: Some(tls),
             };
             Self::connect_to(target, login, passcode, client_hb, options).await
         }
