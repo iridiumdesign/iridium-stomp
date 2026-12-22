@@ -23,7 +23,7 @@ transactions, heartbeats, and reconnection, which uses the same URL. If you can
 reach the broker's STOMP port directly, prefer `stomp://` or `stomps://`; there
 is less in the way.
 
-There is no support yet for going through an HTTP forward proxy.
+If the only way out is an HTTP proxy, see [proxy.md](proxy.md).
 
 ## The URL
 

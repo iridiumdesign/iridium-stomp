@@ -34,6 +34,8 @@ cargo run --features cli --bin stomp -- --help
 | `-p, --passcode` | `guest` | STOMP passcode. Given on the command line, it is visible in the process list and in shell history. |
 | `--heartbeat` | `10000,10000` | Heartbeat intervals in milliseconds (send,receive) |
 | `--host`, `--vhost` | `/` | Virtual host: the `host` header of the CONNECT frame. On RabbitMQ this selects the vhost. |
+| `--proxy <URL>` | *(none)* | HTTP proxy to reach the broker through, as `http://host:port`. See [HTTP proxy](#http-proxy). |
+| `--proxy-user <USER:PASSWORD>` | *(none)* | User name and password for the proxy. Visible in the same places as the passcode. |
 | `-s, --subscribe` | *(none)* | Destination to subscribe to on connect (repeatable) |
 | `--tui` | off | Enable TUI mode |
 | `--summary` | off | Print session summary on exit |
@@ -86,6 +88,16 @@ the `tls` feature too. The path depends on the broker; see
 
 ```bash
 stomp -a ws://rabbit.example.com:15674/ws -s /queue/orders
+```
+
+### HTTP proxy
+
+`--proxy` goes through an HTTP proxy, with any kind of address. It needs no
+feature. The proxy environment variables are not read. See [proxy.md](proxy.md)
+for what a proxy has to allow.
+
+```bash
+stomp -a wss://broker.example.com/ws --proxy http://proxy.example.com:3128
 ```
 
 ---

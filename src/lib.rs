@@ -11,6 +11,7 @@ pub mod connection;
 pub mod frame;
 /// Low-level STOMP frame parser (byte-level decoding).
 pub mod parser;
+mod proxy;
 /// Subscription handles and configuration types.
 pub mod subscription;
 #[cfg(feature = "tls")]
@@ -33,6 +34,7 @@ pub use connection::{
 
 /// Re-export the `Frame` type used to construct/send and receive frames.
 pub use frame::Frame;
+pub use proxy::ProxyOptions;
 pub use subscription::Subscription;
 pub use subscription::SubscriptionEnd;
 pub use subscription::SubscriptionOptions;

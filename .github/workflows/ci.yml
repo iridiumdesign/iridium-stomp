@@ -21,13 +21,24 @@ jobs:
         run: |
           docker build -t iridium-rabbitmq-stomp:ci .github/docker/rabbitmq-stomp
 
+      - name: Build Squid
+        run: |
+          docker build -t iridium-squid:ci .github/docker/squid
+
       - name: Start RabbitMQ container
         run: |
-          docker run -d --name iridium_rabbitmq_ci \
+          docker network create iridium_smoke_ci
+          docker run -d --name iridium_rabbitmq_ci --network iridium_smoke_ci \
             -e RABBITMQ_DEFAULT_USER=guest \
             -e RABBITMQ_DEFAULT_PASS=guest \
-            -p 5672:5672 -p 61613:61613 -p 15672:15672 \
+            -p 5672:5672 -p 61613:61613 -p 15672:15672 -p 15674:15674 \
             iridium-rabbitmq-stomp:ci
+
+      # On loopback only: port 3129 lets anyone tunnel anywhere.
+      - name: Start Squid container
+        run: |
+          docker run -d --name iridium_squid_ci --network iridium_smoke_ci \
+            -p 127.0.0.1:3128:3128 -p 127.0.0.1:3129:3129 iridium-squid:ci
 
       - name: Wait for RabbitMQ to be ready
         run: |
@@ -49,48 +60,25 @@ jobs:
             sleep 2
           done
           
-          # Give RabbitMQ a moment to fully initialize all APIs after overview responds
-          echo "Management API ready, waiting for full initialization..."
-          sleep 3
-          
-          # Now verify STOMP plugin is enabled via the plugins API
-          for i in $(seq 1 30); do
-            PLUGINS=$(curl -sf -u guest:guest http://localhost:15672/api/plugins 2>&1 || echo "CURL_FAILED")
-            if [ "$PLUGINS" = "CURL_FAILED" ]; then
-              echo "Waiting for plugins API to become available... ($i/30)"
-              sleep 2
-              continue
-            fi
-            if echo "$PLUGINS" | grep -q 'rabbitmq_stomp' && echo "$PLUGINS" | grep -q '"enabled":true'; then
-              echo "STOMP plugin is enabled and running"
-              break
-            fi
-            if [ "$i" -eq 30 ]; then
-              echo "ERROR: STOMP plugin never became enabled"
-              echo "Plugin status: $PLUGINS"
-              docker logs iridium_rabbitmq_ci || true
-              exit 1
-            fi
-            echo "Waiting for STOMP plugin to be enabled... ($i/30)"
-            sleep 2
+          # Both plugins are baked into the image, so their ports are what is
+          # left to wait for.
+          for port in 61613 15674 3128 3129; do
+            for i in $(seq 1 30); do
+              if (echo > "/dev/tcp/localhost/$port") >/dev/null 2>&1; then
+                echo "Port $port is accepting connections"
+                break
+              fi
+              if [ "$i" -eq 30 ]; then
+                echo "ERROR: port $port never accepted connections"
+                docker logs iridium_rabbitmq_ci || true
+                docker logs iridium_squid_ci || true
+                exit 1
+              fi
+              sleep 1
+            done
           done
           
-          # Finally, verify STOMP port accepts connections
-          for i in $(seq 1 15); do
-            if (echo > /dev/tcp/localhost/61613) >/dev/null 2>&1; then
-              echo "STOMP port 61613 is accepting connections"
-              break
-            fi
-            if [ "$i" -eq 15 ]; then
-              echo "ERROR: STOMP port never accepted connections"
-              docker logs iridium_rabbitmq_ci || true
-              exit 1
-            fi
-            echo "Waiting for STOMP port to accept connections... ($i/15)"
-            sleep 1
-          done
-          
-          echo "✓ RabbitMQ with STOMP is fully ready"
+          echo "✓ RabbitMQ and Squid are ready"
 
       - name: Set up Rust
         uses: actions-rs/toolchain@v1
@@ -106,15 +94,40 @@ jobs:
         run: |
           cargo test --test stomp_smoke -- --nocapture
 
-      - name: Dump RabbitMQ logs (for debugging)
+      - name: Run the live suite over WebSocket
+        env:
+          STOMP_LIVE_ADDR: ws://localhost:15674/ws
+        run: |
+          cargo test --features ws --test live_broker -- --test-threads=1
+
+      # Only the proxy can resolve the container's name.
+      - name: Run the live suite through the proxy
+        env:
+          STOMP_LIVE_ADDR: iridium_rabbitmq_ci:61613
+          STOMP_LIVE_PROXY: http://localhost:3129
+        run: |
+          cargo test --features ws --test live_broker -- --test-threads=1
+
+      - name: Run the live suite over WebSocket, through the proxy, with a password
+        env:
+          STOMP_LIVE_ADDR: ws://iridium_rabbitmq_ci:15674/ws
+          STOMP_LIVE_PROXY: http://localhost:3128
+          STOMP_LIVE_PROXY_USER: proxyuser:proxypass
+        run: |
+          cargo test --features ws --test live_broker -- --test-threads=1
+
+      - name: Dump RabbitMQ and Squid logs (for debugging)
         if: failure()
-        run: docker logs iridium_rabbitmq_ci || true
+        run: |
+          docker logs iridium_rabbitmq_ci || true
+          docker logs iridium_squid_ci || true
 
       - name: Teardown
         if: always()
         run: |
-          docker rm -f iridium_rabbitmq_ci || true
-          docker image rm iridium-rabbitmq-stomp:ci || true
+          docker rm -f iridium_rabbitmq_ci iridium_squid_ci || true
+          docker network rm iridium_smoke_ci || true
+          docker image rm iridium-rabbitmq-stomp:ci iridium-squid:ci || true
 
   format:
     name: Format check

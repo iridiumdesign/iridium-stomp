@@ -202,9 +202,10 @@ brokers:
     done
 
 # CI's smoke job in one command: build a RabbitMQ image with STOMP
-# baked in, wait for the port, run the smoke test, tear it all down.
+# baked in and a Squid proxy, wait for the ports, run the smoke test and
+# the live suite, tear it all down.
 
-[doc('The CI smoke test against a real RabbitMQ. Builds and tears down.')]
+[doc('The CI smoke test: a real RabbitMQ, WebSocket and a proxy. Tears down.')]
 [group('brokers')]
 smoke:
     ./scripts/test-with-rabbit.sh

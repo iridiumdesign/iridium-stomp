@@ -16,6 +16,9 @@
 //! - `STOMP_LIVE_ADDR` may also be a URL. For `stomps://`, build with
 //!   `--features tls`, for `ws://` with `--features ws`, for `wss://` both; `STOMP_LIVE_CA` names a PEM file with the CA that
 //!   signed the broker's certificate, if the system does not trust it.
+//! - `STOMP_LIVE_PROXY` is the `http://host:port` of an HTTP proxy to go
+//!   through, and `STOMP_LIVE_PROXY_USER` the `user:password` it wants, if
+//!   any. The broker's address is then as the proxy sees it.
 //! - `STOMP_LIVE_TEXT_ONLY=1` skips the binary body, for ActiveMQ Classic
 //!   over WebSocket, which ignores binary messages.
 //! - `STOMP_LIVE_RESTART_CMD`, if set, is run (`sh -c`) in the middle of
@@ -30,8 +33,8 @@ use std::{env, process::Command, time::Duration};
 
 use futures::StreamExt;
 use iridium_stomp::{
-    AckMode, ConnectOptions, Connection, Frame, ReceivedFrame, Subscription, SubscriptionEnd,
-    SubscriptionOptions,
+    AckMode, ConnectOptions, Connection, Frame, ProxyOptions, ReceivedFrame, Subscription,
+    SubscriptionEnd, SubscriptionOptions,
 };
 use tokio::time::{sleep, timeout};
 
@@ -54,7 +57,15 @@ fn live() -> Option<Live> {
 
 impl Live {
     async fn connect(&self) -> Connection {
-        let options = ConnectOptions::default().connect_timeout(Duration::from_secs(10));
+        let mut options = ConnectOptions::default().connect_timeout(Duration::from_secs(10));
+        if let Ok(url) = env::var("STOMP_LIVE_PROXY") {
+            let mut proxy = ProxyOptions::new(url);
+            if let Ok(user) = env::var("STOMP_LIVE_PROXY_USER") {
+                let (user, password) = user.split_once(':').expect("user:password");
+                proxy = proxy.credentials(user, password);
+            }
+            options = options.proxy(proxy);
+        }
         let (login, passcode) = (&self.login, &self.passcode);
         if self.addr.contains("://") {
             #[cfg(feature = "tls")]

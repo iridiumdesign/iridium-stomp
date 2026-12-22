@@ -439,6 +439,16 @@ pub enum ConnError {
     /// [`ConnError::Io`].
     #[error("websocket error: {0}")]
     WebSocket(String),
+    /// The HTTP proxy refused to open a tunnel to the broker, or the proxy
+    /// options are unusable.
+    ///
+    /// Missing or wrong proxy credentials (407) and a proxy that forbids the
+    /// broker's host or port (403) end up here. Asking again would get the
+    /// same answer, so on the first connection this is returned at once
+    /// rather than retried. A proxy that cannot be reached, or that answers
+    /// 502 or 503 because it cannot reach the broker, is a [`ConnError::Io`].
+    #[error("proxy error: {0}")]
+    Proxy(String),
 }
 
 /// Represents an ERROR frame received from the STOMP server.
@@ -694,11 +704,11 @@ pub struct ConnectOptions {
     /// broker cannot exhaust client memory or panic the decoder.
     pub max_frame_size: Option<usize>,
 
-    /// How long one connection attempt — the TCP connect, any TLS or
-    /// WebSocket handshake, the CONNECT frame and the wait for CONNECTED — may take before it counts as failed and
-    /// is retried with backoff. Applies to the first connection and to every
-    /// reconnect. Defaults to [`Connection::DEFAULT_HANDSHAKE_TIMEOUT`] if
-    /// not set.
+    /// How long one connection attempt — the TCP connect, any proxy, TLS or
+    /// WebSocket handshake, the CONNECT frame and the wait for CONNECTED —
+    /// may take before it counts as failed and is retried with backoff.
+    /// Applies to the first connection and to every reconnect. Defaults to
+    /// [`Connection::DEFAULT_HANDSHAKE_TIMEOUT`] if not set.
     pub handshake_timeout: Option<Duration>,
 
     /// How long the write of a single frame may take before the connection
@@ -717,6 +727,10 @@ pub struct ConnectOptions {
     /// connection uses the defaults.
     #[cfg(feature = "ws")]
     pub ws: Option<crate::WsOptions>,
+
+    /// HTTP proxy to reach the broker through. Without one the connection is
+    /// made directly.
+    pub proxy: Option<crate::ProxyOptions>,
 }
 
 impl std::fmt::Debug for ConnectOptions {
@@ -739,6 +753,7 @@ impl std::fmt::Debug for ConnectOptions {
         s.field("tls", &self.tls);
         #[cfg(feature = "ws")]
         s.field("ws", &self.ws);
+        s.field("proxy", &self.proxy);
         s.finish()
     }
 }
@@ -846,10 +861,10 @@ impl ConnectOptions {
 
     /// Bound a single connection attempt (builder style).
     ///
-    /// One attempt is the TCP connect, any TLS or WebSocket handshake,
-    /// the CONNECT frame and the wait for the broker's CONNECTED. Something that accepts the connection and then
-    /// says nothing — a broker that is still starting, a load balancer with
-    /// no healthy backend — would otherwise hold the attempt open for good,
+    /// One attempt is the TCP connect, any proxy, TLS or WebSocket handshake,
+    /// the CONNECT frame and the wait for the broker's CONNECTED. Something
+    /// that accepts the connection and then says nothing — a broker that is
+    /// still starting, a load balancer with no healthy backend — would otherwise hold the attempt open for good,
     /// and the client would never back off and try again. When the bound
     /// expires the attempt fails with a [`std::io::ErrorKind::TimedOut`]
     /// error and is retried like any other failure.
@@ -890,6 +905,15 @@ impl ConnectOptions {
     /// ```
     pub fn write_timeout(mut self, timeout: Duration) -> Self {
         self.write_timeout = Some(timeout);
+        self
+    }
+
+    /// Reach the broker through an HTTP proxy (builder style).
+    ///
+    /// Works with every kind of address, and reconnects go through the proxy
+    /// too. See [`ProxyOptions`](crate::ProxyOptions).
+    pub fn proxy(mut self, proxy: crate::ProxyOptions) -> Self {
+        self.proxy = Some(proxy);
         self
     }
 
@@ -1642,6 +1666,8 @@ impl Connection {
     /// Returns an error immediately (no retry) if:
     /// - The server rejects the connection, e.g., due to invalid credentials
     ///   (`ConnError::ServerRejected`)
+    /// - A proxy is set, and refuses to open a tunnel or cannot be used
+    ///   (`ConnError::Proxy`)
     ///
     /// All other errors (TCP refused, connection closed mid-handshake, I/O
     /// failures) are retried with backoff. So is an attempt that gets no
@@ -1681,6 +1707,7 @@ impl Connection {
         }
         let target = Target {
             addr: addr.to_string(),
+            proxy: Self::prepare_proxy(&options, addr)?,
             #[cfg(feature = "tls")]
             tls: None,
             #[cfg(feature = "ws")]
@@ -1757,6 +1784,7 @@ impl Connection {
         }
         #[cfg_attr(not(feature = "tls"), allow(unused_mut))]
         let mut options = options;
+        let proxy = Self::prepare_proxy(&options, &url.addr())?;
 
         #[cfg(feature = "ws")]
         let ws = match (&url.ws_path, options.ws.take()) {
@@ -1782,12 +1810,23 @@ impl Connection {
 
         let target = Target {
             addr: url.addr(),
+            proxy,
             #[cfg(feature = "tls")]
             tls,
             #[cfg(feature = "ws")]
             ws,
         };
         Self::connect_to(target, login, passcode, client_hb, options).await
+    }
+
+    fn prepare_proxy(
+        options: &ConnectOptions,
+        broker: &str,
+    ) -> Result<Option<crate::proxy::ProxyClient>, ConnError> {
+        let proxy = options.proxy.clone();
+        proxy
+            .map(|proxy| crate::proxy::ProxyClient::new(proxy, broker))
+            .transpose()
     }
 
     #[cfg(feature = "tls")]
@@ -1868,7 +1907,8 @@ impl Connection {
         // protocol errors (broker unreachable, silent, or crashing
         // mid-handshake) using the same strategy as reconnection. Only
         // ServerRejected (authentication failure), Tls (a certificate
-        // refused) and WebSocket (the upgrade refused) fail immediately.
+        // refused), WebSocket (the upgrade refused) and Proxy (the tunnel
+        // refused) fail immediately.
         //
         // `last_err` remembers the most recent failure so that, if a
         // `connect_timeout` bound elapses, the caller gets that error rather
@@ -1883,12 +1923,13 @@ impl Connection {
                         tracing::info!(addr = %params.target.addr, "connected to broker");
                         return Ok::<_, ConnError>(established);
                     }
-                    // Auth, certificate and upgrade errors fail immediately — bad
+                    // Auth, certificate, upgrade and proxy errors fail immediately — bad
                     // config should not be retried
                     Err(
                         e @ (ConnError::ServerRejected(_)
                         | ConnError::Tls(_)
-                        | ConnError::WebSocket(_)),
+                        | ConnError::WebSocket(_)
+                        | ConnError::Proxy(_)),
                     ) => {
                         return Err(e);
                     }

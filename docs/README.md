@@ -13,4 +13,6 @@
 
 - [Subscriptions](subscriptions.md) — Subscribe methods, SubscriptionOptions, ack modes, and resubscribe behavior
 - [Durable Subscriptions](durable_subscriptions.md) — Broker-specific recipes for RabbitMQ and ActiveMQ
+- [WebSocket](websocket.md) — Connecting with `ws://` and `wss://`, and what each broker needs
+- [HTTP Proxy](proxy.md) — Reaching the broker through an HTTP proxy
 - [Heartbeats](heartbeats.md) — Heartbeat negotiation, configuration, and monitoring

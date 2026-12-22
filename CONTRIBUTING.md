@@ -68,7 +68,8 @@ just check-all                # the gate plus the RabbitMQ smoke test
 ```
 
 `just check-all` needs a container runtime; it builds a RabbitMQ with
-STOMP baked in, runs the smoke test against it, and tears it down.
+STOMP baked in and a Squid proxy, runs the smoke test and the live suite
+against them, over WebSocket and through the proxy, and tears them down.
 
 The `brokers` group is there because the interesting bugs in a STOMP
 client are the places brokers disagree. `just rabbit`, `just activemq`,
@@ -160,5 +161,6 @@ RabbitMQ and ActiveMQ Classic leave it unset. Without
 file says what each test is for. `STOMP_LIVE_ADDR` can be a `stomps://`
 URL, with `--features tls` and the CA in `STOMP_LIVE_CA`, or a `ws://`
 one, with `--features ws`; docs/websocket.md has the broker settings the
-large and binary bodies need. Run it against all three brokers before
+large and binary bodies need. `STOMP_LIVE_PROXY` sends it through an HTTP
+proxy. Run it against all three brokers before
 a release.

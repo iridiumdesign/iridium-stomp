@@ -43,12 +43,12 @@ pub async fn run(cli: &Cli, destination: &str, body: &str) -> Result<(), (String
                 format!(
                     "Timed out after {}s connecting to {}",
                     cli.timeout,
-                    cli.display_address()
+                    cli.display_route()
                 ),
                 exit_codes::NETWORK_ERROR,
             )
         })?
-        .map_err(|e| format_connection_error_pub(&e, &cli.display_address()))?;
+        .map_err(|e| format_connection_error_pub(&e, &cli.display_route()))?;
 
     let frame = Frame::new("SEND")
         .header("destination", destination)
@@ -60,7 +60,7 @@ pub async fn run(cli: &Cli, destination: &str, body: &str) -> Result<(), (String
     let sent = conn
         .send_frame_confirmed(frame, timeout)
         .await
-        .map_err(|e| format_connection_error_pub(&e, &cli.display_address()));
+        .map_err(|e| format_connection_error_pub(&e, &cli.display_route()));
 
     // Disconnect cleanly whatever the send did, but let the send's outcome win:
     // it is what the caller asked about.

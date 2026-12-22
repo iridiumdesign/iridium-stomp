@@ -53,7 +53,11 @@ fn attempt_stomp_connection(
         }
 
         // Send STOMP CONNECT frame
-        let frame = "CONNECT\naccept-version:1.2\nhost:/\nlogin:guest\npasscode:guest\n\n\0";
+        let login = env::var("STOMP_LIVE_LOGIN").unwrap_or_else(|_| "guest".into());
+        let passcode = env::var("STOMP_LIVE_PASSCODE").unwrap_or_else(|_| "guest".into());
+        let frame = format!(
+            "CONNECT\naccept-version:1.2\nhost:/\nlogin:{login}\npasscode:{passcode}\n\n\0"
+        );
         if let Err(e) = stream.write_all(frame.as_bytes()) {
             last_error = Some(Box::new(e));
             eprintln!(

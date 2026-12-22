@@ -9,7 +9,7 @@ use super::state::{SharedState, new_shared_state};
 
 /// Run the CLI in plain (non-TUI) mode
 pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
-    println!("Connecting to {}...", cli.display_address());
+    println!("Connecting to {}...", cli.display_route());
 
     // Parse heartbeat to get interval for state
     let hb_parts: Vec<&str> = cli.heartbeat.split(',').collect();
@@ -31,7 +31,7 @@ pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
     let conn = cli
         .connect(options)
         .await
-        .map_err(|e| format_connection_error(&e, &cli.display_address()))?;
+        .map_err(|e| format_connection_error(&e, &cli.display_route()))?;
 
     println!("Connected.");
 
@@ -272,6 +272,10 @@ pub fn format_connection_error_pub(err: &ConnError, address: &str) -> (String, u
         ),
         ConnError::WebSocket(msg) => (
             format!("WebSocket failed: {}", msg),
+            super::exit_codes::NETWORK_ERROR,
+        ),
+        ConnError::Proxy(msg) => (
+            format!("Proxy failed: {}", msg),
             super::exit_codes::NETWORK_ERROR,
         ),
         // `ConnError` is non-exhaustive: a kind added later still gets a
