@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 
 use futures::{SinkExt, StreamExt};
 use iridium_stomp::{
-    AckMode, ConnError, ConnectOptions, Connection, Frame, StompCodec, StompItem, TlsOptions,
+    AckMode, ConnError, ConnectOptions, Connection, Frame, ProxyOptions, StompCodec, StompItem,
+    TlsOptions,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use tokio::io::AsyncReadExt;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
@@ -416,4 +417,33 @@ async fn wss_is_websocket_over_tls() {
         .trusting_ca()
         .client_cert(pki.path("client.pem"), pki.path("client.key"));
     connect(&url, tls).await.unwrap();
+}
+
+/// The proxy is given a name that does not resolve here, and the certificate
+/// is still checked against that name rather than the proxy's.
+#[tokio::test]
+async fn tls_goes_through_a_proxy_to_the_broker() {
+    let pki = Pki::new("proxy", "broker.invalid");
+    let (port, mut events) = broker(pki.acceptor(false)).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(client.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"CONNECT broker.invalid:61614 HTTP/1.1\r\n"));
+        let mut broker = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut broker).await;
+    });
+
+    let options = ConnectOptions::new()
+        .tls(pki.trusting_ca())
+        .proxy(ProxyOptions::new(proxy));
+    let connecting = Connection::connect_url("stomps://broker.invalid", "u", "p", "0,0", options);
+    let conn = timeout(WAIT, connecting).await.unwrap().unwrap();
+    conn.close().await.unwrap();
+    expect_events(&mut events, &["CONNECT", "DISCONNECT", "EOF"]).await;
 }

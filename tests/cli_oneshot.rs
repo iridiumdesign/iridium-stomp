@@ -370,6 +370,43 @@ fn without_the_host_flag_the_default_vhost_is_sent() {
     assert_eq!(host_header(&connect).as_deref(), Some("/"));
 }
 
+/// Both flags reach the wire, and the password does not reach the terminal.
+#[test]
+fn a_proxy_that_refuses_is_reported_without_the_password() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let request = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0u8];
+        while !request.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let answer = "HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"x\"\r\n\r\n";
+        stream.write_all(answer.as_bytes()).unwrap();
+        String::from_utf8(request).unwrap()
+    });
+
+    let args = ["-a", "broker.invalid:61613", "--proxy", &proxy];
+    let send = [
+        "--proxy-user",
+        "me:hunter2",
+        "--send",
+        "/queue/orders",
+        "hi",
+    ];
+    let out = run_bounded(&[&args[..], &send[..]].concat(), Duration::from_secs(20));
+
+    assert_eq!(out.status.code(), Some(NETWORK_ERROR));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("Proxy failed"), "{stderr}");
+    assert!(!stderr.contains("hunter2"), "{stderr}");
+    // me:hunter2
+    let request = request.join().unwrap();
+    assert!(request.contains("Basic bWU6aHVudGVyMg=="), "{request}");
+}
+
 fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).to_string()
 }

@@ -64,62 +64,68 @@ impl BrokerUrl {
             return Err(invalid("only ws:// and wss:// URLs have a path or query"));
         };
 
-        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
-            let (host, after) = v6
-                .split_once(']')
-                .ok_or_else(|| invalid("unclosed [ in the host"))?;
-            if host.parse::<std::net::Ipv6Addr>().is_err() {
-                return Err(invalid("the host in brackets is not an IPv6 address"));
-            }
-            match after.strip_prefix(':') {
-                Some(port) => (host, Some(port)),
-                None if after.is_empty() => (host, None),
-                None => return Err(invalid("unexpected text after the host")),
-            }
-        } else {
-            match authority.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (authority, None),
-            }
-        };
-        if host.is_empty() {
-            return Err(invalid("the host is missing"));
-        }
-        // No lookup of these can succeed, and a failed lookup is retried.
-        if host.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '[' | ']')) {
-            return Err(invalid("the host contains a character it cannot have"));
-        }
-
-        let port = match port {
-            // Digits only: `u16::from_str` would also take a leading `+`.
-            Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => p
-                .parse()
-                .ok()
-                .filter(|&p| p != 0)
-                .ok_or_else(|| invalid("the port must be between 1 and 65535"))?,
-            Some(_) => {
-                return Err(invalid(
-                    "the port is not a number (an IPv6 address needs [brackets])",
-                ));
-            }
-            None => default_port,
-        };
+        let (host, port) = split_host_port(authority).map_err(invalid)?;
 
         Ok(BrokerUrl {
             tls,
             ws_path,
             host: host.to_string(),
-            port,
+            port: port.unwrap_or(default_port),
         })
     }
 
     /// The `host:port` form that `TcpStream::connect` takes.
     pub(crate) fn addr(&self) -> String {
-        if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
+        join_host_port(&self.host, self.port)
+    }
+}
+
+/// Split `host[:port]`, taking an IPv6 address out of its brackets.
+pub(crate) fn split_host_port(authority: &str) -> Result<(&str, Option<u16>), &'static str> {
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (host, after) = v6.split_once(']').ok_or("unclosed [ in the host")?;
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("the host in brackets is not an IPv6 address");
         }
+        match after.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if after.is_empty() => (host, None),
+            None => return Err("unexpected text after the host"),
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return Err("the host is missing");
+    }
+    // No lookup of these can succeed, and a failed lookup is retried.
+    if host.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '[' | ']')) {
+        return Err("the host contains a character it cannot have");
+    }
+
+    let port = match port {
+        // Digits only: `u16::from_str` would also take a leading `+`.
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => Some(
+            p.parse()
+                .ok()
+                .filter(|&p| p != 0)
+                .ok_or("the port must be between 1 and 65535")?,
+        ),
+        Some(_) => return Err("the port is not a number (an IPv6 address needs [brackets])"),
+        None => None,
+    };
+    Ok((host, port))
+}
+
+/// The opposite of `split_host_port`.
+pub(crate) fn join_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 
@@ -128,6 +134,7 @@ impl BrokerUrl {
 pub(crate) struct Target {
     /// `host:port`.
     pub(crate) addr: String,
+    pub(crate) proxy: Option<crate::proxy::ProxyClient>,
     #[cfg(feature = "tls")]
     pub(crate) tls: Option<crate::tls::TlsClient>,
     #[cfg(feature = "ws")]
@@ -138,7 +145,10 @@ impl Target {
     /// Open a stream to the broker, ready for the CONNECT frame.
     pub(crate) async fn open(&self) -> Result<BoxedStream, ConnError> {
         // Each layer is opened over the one before it.
-        let stream: BoxedStream = Box::new(TcpStream::connect(&self.addr).await?);
+        let stream: BoxedStream = Box::new(match &self.proxy {
+            Some(proxy) => proxy.open().await?,
+            None => TcpStream::connect(&self.addr).await?,
+        });
         #[cfg(feature = "tls")]
         let stream = match &self.tls {
             Some(tls) => Box::new(tls.handshake(stream).await?),

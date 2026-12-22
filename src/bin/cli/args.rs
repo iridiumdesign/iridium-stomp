@@ -1,5 +1,5 @@
 use clap::Parser;
-use iridium_stomp::{ConnError, ConnectOptions, Connection};
+use iridium_stomp::{ConnError, ConnectOptions, Connection, ProxyOptions};
 
 #[derive(Parser)]
 #[command(name = "stomp")]
@@ -29,6 +29,14 @@ pub struct Cli {
     /// broker instance or ignore it. When not given, "/" is sent.
     #[arg(long, visible_alias = "vhost", value_name = "VHOST")]
     pub host: Option<String>,
+
+    /// HTTP proxy to reach the broker through, as http://host:port.
+    #[arg(long, value_name = "URL")]
+    pub proxy: Option<String>,
+
+    /// User name and password for the proxy, if it wants them.
+    #[arg(long, value_name = "USER:PASSWORD", requires = "proxy")]
+    pub proxy_user: Option<String>,
 
     /// Heartbeat settings (client-send,client-receive in ms)
     #[arg(long, default_value = "10000,10000")]
@@ -69,14 +77,22 @@ pub struct Cli {
 
 impl Cli {
     /// The connect options every mode starts from: what the command line
-    /// says about the CONNECT frame itself. Each mode adds its own timeouts
+    /// says about the CONNECT frame and the proxy. Each mode adds its own timeouts
     /// and notifications.
     pub fn connect_options(&self) -> ConnectOptions {
-        let options = ConnectOptions::default();
-        match &self.host {
-            Some(host) => options.host(host),
-            None => options,
+        let mut options = ConnectOptions::default();
+        if let Some(host) = &self.host {
+            options = options.host(host);
         }
+        if let Some(url) = &self.proxy {
+            let mut proxy = ProxyOptions::new(url);
+            if let Some(user) = &self.proxy_user {
+                let (user, password) = user.split_once(':').unwrap_or((user, ""));
+                proxy = proxy.credentials(user, password);
+            }
+            options = options.proxy(proxy);
+        }
+        options
     }
 
     /// The address as it may be shown: without any credentials, which do not
@@ -87,19 +103,17 @@ impl Cli {
     /// `/` or `?` in it. Nothing says which side of it is the secret, so then
     /// only the scheme is shown.
     pub fn display_address(&self) -> String {
-        let (scheme, rest) = match self.address.split_once("://") {
-            Some((scheme, rest)) => (format!("{scheme}://"), rest),
-            None => (String::new(), self.address.as_str()),
-        };
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(end);
-        if tail.contains('@') {
-            return format!("{scheme}[hidden]");
+        without_secrets(&self.address)
+    }
+
+    /// `display_address`, and the proxy if there is one: what to name when a
+    /// connection fails, since either may be at fault.
+    pub fn display_route(&self) -> String {
+        let address = self.display_address();
+        match &self.proxy {
+            Some(proxy) => format!("{address} through proxy {}", without_secrets(proxy)),
+            None => address,
         }
-        // The last `@`: a passcode may contain one.
-        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        let path = tail.split(['?', '#']).next().unwrap_or_default();
-        format!("{scheme}{host}{path}")
     }
 
     /// Connect to the broker `--address` names, in whichever form it is given.
@@ -113,9 +127,36 @@ impl Cli {
     }
 }
 
+/// See `Cli::display_address`.
+fn without_secrets(address: &str) -> String {
+    let (scheme, rest) = match address.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), address),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if tail.contains('@') {
+        return format!("{scheme}[hidden]");
+    }
+    // The last `@`: a passcode may contain one.
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{host}{path}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_is_displayed_without_its_credentials() {
+        let cli = Cli::parse_from(["stomp", "-a", "b:1", "--proxy", "http://me:secret@p:3128"]);
+        assert_eq!(cli.display_route(), "b:1 through proxy http://p:3128");
+        assert_eq!(
+            Cli::parse_from(["stomp", "-a", "b:1"]).display_route(),
+            "b:1"
+        );
+    }
 
     #[test]
     fn credentials_in_the_address_are_not_displayed() {

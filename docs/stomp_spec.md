@@ -158,3 +158,4 @@ iridium-stomp implements the core STOMP 1.2 client features:
 | Transactions (BEGIN / COMMIT / ABORT) | Yes |
 | TLS (`stomps://`) | Yes, with the `tls` feature |
 | STOMP over WebSocket (`ws://`, `wss://`) | Yes, with the `ws` feature; see [websocket.md](websocket.md) |
+| HTTP proxy traversal | Yes; see [proxy.md](proxy.md) |

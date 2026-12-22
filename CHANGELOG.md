@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Connecting through an HTTP proxy.** `ProxyOptions`, set with `ConnectOptions::proxy`, names an `http://` proxy and, if it wants them, a user name and password for Basic authentication. The proxy is asked for a tunnel with `CONNECT`, so it works with `stomp://`, `stomps://`, `ws://`, `wss://` and plain `host:port` addresses, TLS stays end to end, and the broker's name is resolved by the proxy. Reconnects use the proxy too. A refusal, such as 407 or 403, fails the first connection at once with the new `ConnError::Proxy`; 5xx answers are retried. The `stomp` CLI takes `--proxy` and `--proxy-user`. See `docs/proxy.md` (#113)
+
 ## [0.7.0] - 2026-12-21
 
 ### Changed

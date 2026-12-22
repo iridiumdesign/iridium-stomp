@@ -19,7 +19,7 @@ use tokio::time::Sleep;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::header::{HOST, SEC_WEBSOCKET_PROTOCOL};
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, StatusCode, Uri};
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, Uri};
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message, error::ProtocolE
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 use crate::connection::ConnError;
+use crate::proxy::is_final;
 use crate::transport::BoxedStream;
 
 /// The STOMP versions, by their registered WebSocket subprotocol names. The
@@ -213,23 +214,17 @@ impl WsClient {
 /// `ConnError::WebSocket`; anything else is an I/O error, and retried.
 fn handshake_error(error: WsError) -> ConnError {
     match error {
-        WsError::Http(response) if is_final(response.status()) => ConnError::WebSocket(format!(
-            "the server answered the upgrade request with {}",
-            response.status()
-        )),
+        WsError::Http(response) if is_final(response.status().as_u16()) => {
+            ConnError::WebSocket(format!(
+                "the server answered the upgrade request with {}",
+                response.status()
+            ))
+        }
         WsError::Protocol(e @ ProtocolError::SecWebSocketSubProtocolError(_)) => {
             ConnError::WebSocket(format!("the server does not offer STOMP here: {e}"))
         }
         other => ConnError::Io(io_error(other)),
     }
-}
-
-fn is_final(status: StatusCode) -> bool {
-    let passing = matches!(
-        status,
-        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS
-    );
-    (status.is_redirection() || status.is_client_error()) && !passing
 }
 
 /// The I/O error underneath is handed on as it is: over TLS it may be what
@@ -457,19 +452,5 @@ mod tests {
             .expect("the end of the stream was held up")
             .unwrap_err();
         assert_eq!(ended.kind(), io::ErrorKind::UnexpectedEof);
-    }
-
-    #[test]
-    fn only_answers_worth_repeating_are_retried() {
-        for (status, last) in [
-            (302, true),
-            (401, true),
-            (404, true),
-            (429, false),
-            (503, false),
-        ] {
-            let status = StatusCode::from_u16(status).unwrap();
-            assert_eq!(is_final(status), last, "{status}");
-        }
     }
 }

@@ -110,7 +110,7 @@ For a deeper understanding, read the docs in this order:
 
 1. **[STOMP 1.2 overview](docs/stomp_spec.md)** — protocol concepts (frames, commands, ack modes)
 2. **[Subscriber guide](docs/subscriber-guide.md)** — full tutorial covering connect, subscribe, ack, reconnect, and error handling
-3. **Reference docs** — [subscriptions](docs/subscriptions.md), [durable subscriptions](docs/durable_subscriptions.md), [heartbeats](docs/heartbeats.md), [WebSocket](docs/websocket.md)
+3. **Reference docs** — [subscriptions](docs/subscriptions.md), [durable subscriptions](docs/durable_subscriptions.md), [heartbeats](docs/heartbeats.md), [WebSocket](docs/websocket.md), [HTTP proxy](docs/proxy.md)
 
 ### Examples
 
@@ -292,6 +292,20 @@ let conn = Connection::connect_url(
 `WsOptions` adds headers to the upgrade request. Brokers differ over
 WebSocket, and binary bodies need care on both RabbitMQ and ActiveMQ Classic:
 see [docs/websocket.md](docs/websocket.md) before sending any.
+
+### HTTP Proxy
+
+To reach the broker through an HTTP proxy, with any kind of address:
+
+```rust,ignore
+let proxy = ProxyOptions::new("http://proxy.example.com:3128")
+    .credentials("alice", password);    // only if the proxy wants them
+
+let options = ConnectOptions::new().proxy(proxy);
+```
+
+The tunnel is made with `CONNECT`, and TLS runs through it to the broker.
+Many proxies allow only port 443. See [docs/proxy.md](docs/proxy.md).
 
 ### Custom CONNECT Headers
 
@@ -528,6 +542,9 @@ stomp --tui -a 127.0.0.1:61613 -s /topic/events
 # Connect over TLS or WebSocket (install with --features cli,tls,ws)
 stomp -a stomps://broker.example.com:61614 -s /queue/events
 stomp -a wss://broker.example.com/ws -s /queue/events
+
+# Through an HTTP proxy
+stomp -a stomps://broker.example.com --proxy http://proxy.example.com:3128
 
 # Send one message and exit; the exit code says whether the broker took it
 stomp -a 127.0.0.1:61613 --send /queue/test 'hello'

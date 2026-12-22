@@ -61,7 +61,7 @@ pub async fn run(cli: &Cli) -> Result<(), (String, u8)> {
     let conn = cli
         .connect(options)
         .await
-        .map_err(|e| super::plain::format_connection_error_pub(&e, &cli.display_address()))?;
+        .map_err(|e| super::plain::format_connection_error_pub(&e, &cli.display_route()))?;
 
     // Create shared state
     let state = new_shared_state(cli.display_address(), cli.login.clone(), hb_interval);
