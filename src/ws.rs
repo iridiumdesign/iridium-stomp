@@ -10,10 +10,12 @@ use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::time::Sleep;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::header::{HOST, SEC_WEBSOCKET_PROTOCOL};
@@ -34,6 +36,10 @@ const SUBPROTOCOLS: HeaderValue = HeaderValue::from_static("v12.stomp, v11.stomp
 /// The least an inbound WebSocket message may be allowed to hold, however
 /// small `max_frame_size` is: a broker may put several STOMP frames in one.
 const MIN_MESSAGE_LIMIT: usize = 1024 * 1024;
+
+/// How long to spend answering the broker's close frame. It may have stopped
+/// reading, and the reconnect should not have to wait for that.
+const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// WebSocket settings for a `ws://` or `wss://` connection.
 ///
@@ -182,6 +188,7 @@ impl WsClient {
             unsent: BytesMut::new(),
             frames: VecDeque::new(),
             max_frame_payload: self.max_frame_payload,
+            closing: None,
             closed: false,
         })
     }
@@ -244,6 +251,9 @@ pub(crate) struct WsStream {
     /// Flushed, and waiting for the WebSocket to take them.
     frames: VecDeque<Frame>,
     max_frame_payload: usize,
+    /// The broker has sent a close frame. What it gets in reply is waiting
+    /// to be flushed, until this runs out.
+    closing: Option<Pin<Box<Sleep>>>,
     /// The WebSocket has said goodbye; only the stream below is left.
     closed: bool,
 }
@@ -268,6 +278,21 @@ impl WsStream {
     }
 }
 
+impl WsStream {
+    /// Flush the reply to the broker's close frame, which the library only
+    /// queues. The end of the stream is reported after it, not before: the
+    /// connection is dropped as soon as that is seen.
+    fn poll_close_reply(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(limit) = &mut self.closing else {
+            return Poll::Ready(());
+        };
+        if self.ws.poll_flush_unpin(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        limit.as_mut().poll(cx)
+    }
+}
+
 impl AsyncRead for WsStream {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -278,12 +303,16 @@ impl AsyncRead for WsStream {
         // Around again for anything that carries no data, since returning
         // without any means the end of the stream.
         while this.unread.is_empty() {
+            if this.closing.is_some() {
+                ready!(this.poll_close_reply(cx));
+                return Poll::Ready(Ok(()));
+            }
             match ready!(this.ws.poll_next_unpin(cx)) {
                 Some(Ok(Message::Text(text))) => this.unread = text.into(),
                 Some(Ok(Message::Binary(data))) => this.unread = data,
                 Some(Ok(Message::Close(reason))) => {
                     log_close(reason);
-                    return Poll::Ready(Ok(()));
+                    this.closing = Some(Box::pin(tokio::time::sleep(CLOSE_REPLY_TIMEOUT)));
                 }
                 // Pings are answered by the library. They say nothing about
                 // STOMP, so they do not count as a heartbeat.
@@ -374,6 +403,8 @@ impl AsyncWrite for WsStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::protocol::Role;
 
     fn client(options: WsOptions) -> Result<WsClient, ConnError> {
         WsClient::new(options, false, "broker:80", "/ws", 1)
@@ -403,6 +434,29 @@ mod tests {
             panic!("a header value with a newline was accepted");
         };
         assert!(!error.to_string().contains("secret"), "{error}");
+    }
+
+    /// The reply to a close frame does not fit in this pipe, and the peer
+    /// never reads to make room.
+    #[tokio::test]
+    async fn a_peer_that_stopped_reading_cannot_hold_up_the_end() {
+        let (ours, mut theirs) = tokio::io::duplex(2);
+        let ours: BoxedStream = Box::new(ours);
+        let mut stream = WsStream {
+            ws: WebSocketStream::from_raw_socket(ours, Role::Client, None).await,
+            unread: Bytes::new(),
+            unsent: BytesMut::new(),
+            frames: VecDeque::new(),
+            max_frame_payload: 1,
+            closing: None,
+            closed: false,
+        };
+        theirs.write_all(&[0x88, 0]).await.unwrap();
+        let read = tokio::time::timeout(CLOSE_REPLY_TIMEOUT * 5, stream.read_u8()).await;
+        let ended = read
+            .expect("the end of the stream was held up")
+            .unwrap_err();
+        assert_eq!(ended.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

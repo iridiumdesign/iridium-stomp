@@ -171,6 +171,7 @@ async fn a_websocket_close_is_a_dropped_connection() {
 
     // The TCP connection stays open: the close frame alone must do it.
     ws.close(None).await.unwrap();
+    assert!(matches!(next(&mut ws).await, Message::Close(_)), "no reply");
     let (mut again, _) = timeout(WAIT, accept_stomp(&listener, 65536)).await.unwrap();
     let replayed = next(&mut again).await.into_text().unwrap();
     assert!(replayed.starts_with("SUBSCRIBE\n"), "{replayed}");

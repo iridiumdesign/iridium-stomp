@@ -82,15 +82,24 @@ impl Cli {
     /// The address as it may be shown: without any credentials, which do not
     /// belong in it and are refused, but by then it has been printed; and
     /// without a query, which may hold a token.
+    ///
+    /// An `@` after the host may belong to a token, or end a passcode with a
+    /// `/` or `?` in it. Nothing says which side of it is the secret, so then
+    /// only the scheme is shown.
     pub fn display_address(&self) -> String {
         let (scheme, rest) = match self.address.split_once("://") {
             Some((scheme, rest)) => (format!("{scheme}://"), rest),
             None => (String::new(), self.address.as_str()),
         };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
+        if tail.contains('@') {
+            return format!("{scheme}[hidden]");
+        }
         // The last `@`: a passcode may contain one.
-        let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
-        let rest = rest.split_once('?').map_or(rest, |(shown, _)| shown);
-        format!("{scheme}{rest}")
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let path = tail.split(['?', '#']).next().unwrap_or_default();
+        format!("{scheme}{host}{path}")
     }
 
     /// Connect to the broker `--address` names, in whichever form it is given.
@@ -117,6 +126,12 @@ mod tests {
             ("stomps://alice:se@cret@broker", "stomps://broker"),
             ("alice:secret@broker:61613", "broker:61613"),
             ("wss://broker/ws?token=secret", "wss://broker/ws"),
+            ("wss://broker/ws#secret", "wss://broker/ws"),
+            ("wss://broker/ws?token=user@secret", "wss://[hidden]"),
+            ("wss://broker/secret@secret", "wss://[hidden]"),
+            ("wss://alice:se?cret@broker/ws", "wss://[hidden]"),
+            ("wss://alice:se/cret@broker/ws", "wss://[hidden]"),
+            ("alice:se/cret@broker:61613", "[hidden]"),
         ] {
             let cli = Cli::parse_from(["stomp", "-a", given]);
             assert_eq!(cli.display_address(), shown);
