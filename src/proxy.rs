@@ -12,8 +12,8 @@ use tokio::net::TcpStream;
 use crate::connection::ConnError;
 use crate::transport::{join_host_port, split_host_port};
 
-/// The most that is read of the proxy's answer. A real one is a few hundred
-/// bytes.
+/// The most that is read of the proxy's answer, interim responses included. A
+/// real one is a few hundred bytes.
 const MAX_RESPONSE: usize = 16 * 1024;
 
 /// An HTTP forward proxy to reach the broker through.
@@ -151,12 +151,23 @@ impl ProxyClient {
             .write_all(self.request.as_bytes())
             .await
             .map_err(|e| self.io_error(e))?;
-        let head = read_head(&mut stream).await.map_err(|e| match e {
-            ConnError::Io(e) => self.io_error(e),
-            other => other,
-        })?;
-        self.check(&head)?;
-        Ok(stream)
+        let mut allowance = MAX_RESPONSE;
+        loop {
+            let head = read_head(&mut stream, &mut allowance)
+                .await
+                .map_err(|e| match e {
+                    ConnError::Io(e) => self.io_error(e),
+                    other => other,
+                })?;
+            let (status, answer) = parse_status(&head).ok_or_else(not_a_proxy)?;
+            // Interim responses, such as 103 Early Hints, come before the
+            // real one. 101 is not one of them.
+            if (100..200).contains(&status) && status != 101 {
+                continue;
+            }
+            self.check(status, answer, &head)?;
+            return Ok(stream);
+        }
     }
 
     /// Say that it was the proxy that failed, not the broker.
@@ -170,13 +181,7 @@ impl ProxyClient {
     /// Whether the answer opens the tunnel. One that asking again will not
     /// change becomes `ConnError::Proxy`; any other is an I/O error, and
     /// retried.
-    fn check(&self, head: &str) -> Result<(), ConnError> {
-        let status_line = head.lines().next().unwrap_or_default();
-        let answer = status_line.split_once(' ').map_or("", |(_, rest)| rest);
-        let status: u16 = match answer.get(..3).map(str::parse) {
-            Some(Ok(status)) => status,
-            _ => return Err(not_a_proxy()),
-        };
+    fn check(&self, status: u16, answer: &str, head: &str) -> Result<(), ConnError> {
         if (200..300).contains(&status) {
             return Ok(());
         }
@@ -215,6 +220,17 @@ impl ProxyClient {
     }
 }
 
+/// The status code, and the status line from there on.
+fn parse_status(head: &str) -> Option<(u16, &str)> {
+    let (_, answer) = head.lines().next()?.split_once(' ')?;
+    let code = answer.split(' ').next()?;
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let status = code.parse().ok()?;
+    (100..600).contains(&status).then_some((status, answer))
+}
+
 fn not_a_proxy() -> ConnError {
     ConnError::Proxy("what answered is not an HTTP proxy".into())
 }
@@ -247,14 +263,19 @@ fn proxy_addr(url: &str) -> Result<String, &'static str> {
 }
 
 /// Read the answer up to the blank line that ends it, and nothing after:
-/// that already belongs to the broker. Hence a byte at a time.
-async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> Result<String, ConnError> {
+/// that already belongs to the broker. Hence a byte at a time. What is read
+/// comes off `allowance`.
+async fn read_head(
+    stream: &mut (impl AsyncRead + Unpin),
+    allowance: &mut usize,
+) -> Result<String, ConnError> {
     const START: &[u8] = b"HTTP/";
     let mut head = Vec::new();
     while !(head.ends_with(b"\n\r\n") || head.ends_with(b"\n\n")) {
-        if head.len() == MAX_RESPONSE {
+        if *allowance == 0 {
             return Err(not_a_proxy());
         }
+        *allowance -= 1;
         match stream.read_u8().await {
             Ok(byte) => head.push(byte),
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
@@ -371,6 +392,17 @@ mod tests {
     fn a_user_name_with_a_colon_is_refused() {
         let options = ProxyOptions::new("http://proxy:3128").credentials("a:b", "c");
         assert!(client(options, "b:1").is_err());
+    }
+
+    #[test]
+    fn a_status_code_is_three_digits() {
+        assert_eq!(parse_status("HTTP/1.1 200\r\n"), Some((200, "200")));
+        let refused = parse_status("HTTP/1.0 503 Go away\r\nX: y\r\n");
+        assert_eq!(refused, Some((503, "503 Go away")));
+        for code in ["2000", "20", "+20", "2x0", "099", "600", "", " 200"] {
+            let head = format!("HTTP/1.1 {code} OK\r\n");
+            assert_eq!(parse_status(&head), None, "{code:?} was accepted");
+        }
     }
 
     #[test]

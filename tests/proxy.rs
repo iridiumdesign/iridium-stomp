@@ -100,6 +100,16 @@ async fn bytes_right_behind_the_answer_are_the_brokers() {
     conn.unwrap();
 }
 
+/// An interim response is not the answer, only something said before it.
+#[tokio::test]
+async fn interim_responses_are_passed_over() {
+    let (listener, proxy) = listen().await;
+    let hints = "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n";
+    let all = format!("HTTP/1.1 100 Continue\r\n\r\n{hints}{OPENED}{CONNECTED}");
+    let (conn, _sock) = tokio::join!(connect(proxy), answer(&listener, &all));
+    conn.unwrap();
+}
+
 #[tokio::test]
 async fn a_407_fails_at_once_and_says_what_is_wrong() {
     let basic = "HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"x\"\r\n\r\n";
@@ -131,7 +141,14 @@ async fn a_forbidden_broker_fails_at_once() {
 #[tokio::test]
 async fn something_that_is_not_a_proxy_fails_at_once() {
     let endless = format!("HTTP/1.1 200 OK\r\nX: {}", "x".repeat(20_000));
-    for response in ["SSH-2.0-OpenSSH_9.9\r\n", "HTTP/1.1 yes\r\n\r\n", &endless] {
+    let never_final = "HTTP/1.1 103 Early Hints\r\n\r\n".repeat(1000);
+    for response in [
+        "SSH-2.0-OpenSSH_9.9\r\n",
+        "HTTP/1.1 yes\r\n\r\n",
+        "HTTP/1.1 2000 Rejected\r\n\r\n",
+        &endless,
+        &never_final,
+    ] {
         let (listener, proxy) = listen().await;
         let message = refusal(proxy, listener, response).await;
         assert!(message.contains("not an HTTP proxy"), "{message}");

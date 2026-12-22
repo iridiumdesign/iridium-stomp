@@ -38,9 +38,10 @@ docker run -d --name "${CONTAINER_NAME}" --network "${NETWORK_NAME}" \
   -p 5672:5672 -p 61613:61613 -p 15672:15672 -p 15674:15674 \
   "${IMAGE_NAME}"
 
+# On loopback only: port 3129 lets anyone tunnel anywhere.
 echo "Starting Squid container: ${PROXY_NAME}"
 docker run -d --name "${PROXY_NAME}" --network "${NETWORK_NAME}" \
-  -p 3128:3128 -p 3129:3129 "${PROXY_IMAGE}"
+  -p 127.0.0.1:3128:3128 -p 127.0.0.1:3129:3129 "${PROXY_IMAGE}"
 
 echo "Waiting for RabbitMQ management API to be ready..."
 for i in $(seq 1 60); do
