@@ -14,8 +14,10 @@
 //!   subscription's messages vanish with the subscription, and the
 //!   redelivery checks here prove nothing.
 //! - `STOMP_LIVE_ADDR` may also be a URL. For `stomps://`, build with
-//!   `--features tls`; `STOMP_LIVE_CA` names a PEM file with the CA that
+//!   `--features tls`, for `ws://` with `--features ws`, for `wss://` both; `STOMP_LIVE_CA` names a PEM file with the CA that
 //!   signed the broker's certificate, if the system does not trust it.
+//! - `STOMP_LIVE_TEXT_ONLY=1` skips the binary body, for ActiveMQ Classic
+//!   over WebSocket, which ignores binary messages.
 //! - `STOMP_LIVE_RESTART_CMD`, if set, is run (`sh -c`) in the middle of
 //!   the reconnect test to bounce the broker, e.g.
 //!   `docker restart my-artemis`. Without it that test is skipped.
@@ -94,10 +96,14 @@ impl Live {
     }
 
     async fn send(&self, conn: &Connection, dest: &str, body: &str) {
+        self.send_bytes(conn, dest, body.as_bytes().to_vec()).await;
+    }
+
+    async fn send_bytes(&self, conn: &Connection, dest: &str, body: Vec<u8>) {
         let mut frame = Frame::new("SEND")
             .header("destination", dest)
             .header("persistent", "true")
-            .set_body(body.as_bytes().to_vec());
+            .set_body(body);
         if self.anycast {
             frame = frame.header("destination-type", "ANYCAST");
         }
@@ -180,6 +186,39 @@ async fn subscription_only_consumer_neither_stalls_nor_times_out() {
 
     sub.unsubscribe().await.expect("unsubscribe");
     conn.close().await.expect("close");
+}
+
+async fn round_trips(test: &str, sent: Vec<u8>) {
+    let live = live_or_skip!();
+    let conn = live.connect().await;
+    let dest = live.queue(test);
+    let mut sub = live
+        .subscribe(&conn, &dest, AckMode::ClientIndividual, live.options())
+        .await;
+    live.send_bytes(&conn, &dest, sent.clone()).await;
+    let frame = next(&mut sub, 10).await.expect("a frame");
+    assert!(frame.body == sent, "the body came back changed");
+    sub.ack_frame(&frame).await.expect("ack");
+    sub.unsubscribe().await.expect("unsubscribe");
+    conn.close().await.expect("close");
+}
+
+/// #113: bodies well over the 64 KiB that Artemis allows in one WebSocket
+/// frame, so over WebSocket the broker has to put fragments back together.
+#[tokio::test]
+async fn a_large_text_body_round_trips() {
+    round_trips("large-text", "é, ".repeat(100_000).into_bytes()).await;
+}
+
+/// Every byte value, NUL included, and not UTF-8.
+#[tokio::test]
+async fn a_large_binary_body_round_trips() {
+    if env::var("STOMP_LIVE_TEXT_ONLY").is_ok_and(|v| v == "1") {
+        eprintln!("STOMP_LIVE_TEXT_ONLY set; skipping");
+        return;
+    }
+    let body = (0..300_000u32).map(|i| i as u8).collect();
+    round_trips("large-binary", body).await;
 }
 
 /// #115: a consumer slower than the producer, with a small channel.

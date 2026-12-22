@@ -1,9 +1,8 @@
-//! TLS for `stomps://` connections, on `rustls`.
+//! TLS for `stomps://` and `wss://` connections, on `rustls`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::client::danger::{
@@ -20,8 +19,9 @@ use tokio_rustls::rustls::{
 };
 
 use crate::connection::ConnError;
+use crate::transport::BoxedStream;
 
-/// TLS settings for a `stomps://` connection.
+/// TLS settings for a `stomps://` or `wss://` connection.
 ///
 /// The defaults suit a broker whose certificate is signed by an authority
 /// the operating system trusts: nothing needs setting, and
@@ -148,11 +148,11 @@ impl TlsClient {
 
     pub(crate) async fn handshake(
         &self,
-        tcp: TcpStream,
-    ) -> Result<TlsStream<TcpStream>, ConnError> {
+        stream: BoxedStream,
+    ) -> Result<TlsStream<BoxedStream>, ConnError> {
         let stream = self
             .connector
-            .connect(self.server_name.clone(), tcp)
+            .connect(self.server_name.clone(), stream)
             .await?;
         // The broker has a say in both, and an older one settles for less
         // than we offer without any other sign of it.

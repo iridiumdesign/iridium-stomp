@@ -429,6 +429,16 @@ pub enum ConnError {
     /// failures are [`ConnError::Io`].
     #[error("tls error: {0}")]
     Tls(String),
+    /// The server refused to open a WebSocket, or the WebSocket options are
+    /// unusable.
+    ///
+    /// A wrong path, a missing token or a server that does not speak STOMP
+    /// over WebSocket ends up here. Asking again would get the same answer,
+    /// so on the first connection this is returned at once rather than
+    /// retried. An answer that may change, such as 503, is a
+    /// [`ConnError::Io`].
+    #[error("websocket error: {0}")]
+    WebSocket(String),
 }
 
 /// Represents an ERROR frame received from the STOMP server.
@@ -684,8 +694,8 @@ pub struct ConnectOptions {
     /// broker cannot exhaust client memory or panic the decoder.
     pub max_frame_size: Option<usize>,
 
-    /// How long one connection attempt — the TCP connect, any TLS handshake,
-    /// the CONNECT frame and the wait for CONNECTED — may take before it counts as failed and
+    /// How long one connection attempt — the TCP connect, any TLS or
+    /// WebSocket handshake, the CONNECT frame and the wait for CONNECTED — may take before it counts as failed and
     /// is retried with backoff. Applies to the first connection and to every
     /// reconnect. Defaults to [`Connection::DEFAULT_HANDSHAKE_TIMEOUT`] if
     /// not set.
@@ -696,11 +706,17 @@ pub struct ConnectOptions {
     /// [`Connection::DEFAULT_WRITE_TIMEOUT`] if not set.
     pub write_timeout: Option<Duration>,
 
-    /// TLS settings for a `stomps://` URL. Only
-    /// [`Connection::connect_url`] can use them; without them a `stomps://`
+    /// TLS settings for a `stomps://` or `wss://` URL. Only
+    /// [`Connection::connect_url`] can use them; without them such a
     /// connection uses the defaults.
     #[cfg(feature = "tls")]
     pub tls: Option<crate::TlsOptions>,
+
+    /// WebSocket settings for a `ws://` or `wss://` URL. Only
+    /// [`Connection::connect_url`] can use them; without them such a
+    /// connection uses the defaults.
+    #[cfg(feature = "ws")]
+    pub ws: Option<crate::WsOptions>,
 }
 
 impl std::fmt::Debug for ConnectOptions {
@@ -721,6 +737,8 @@ impl std::fmt::Debug for ConnectOptions {
             .field("write_timeout", &self.write_timeout);
         #[cfg(feature = "tls")]
         s.field("tls", &self.tls);
+        #[cfg(feature = "ws")]
+        s.field("ws", &self.ws);
         s.finish()
     }
 }
@@ -828,8 +846,8 @@ impl ConnectOptions {
 
     /// Bound a single connection attempt (builder style).
     ///
-    /// One attempt is the TCP connect, any TLS handshake, the CONNECT frame
-    /// and the wait for the broker's CONNECTED. Something that accepts the connection and then
+    /// One attempt is the TCP connect, any TLS or WebSocket handshake,
+    /// the CONNECT frame and the wait for the broker's CONNECTED. Something that accepts the connection and then
     /// says nothing — a broker that is still starting, a load balancer with
     /// no healthy backend — would otherwise hold the attempt open for good,
     /// and the client would never back off and try again. When the bound
@@ -875,11 +893,22 @@ impl ConnectOptions {
         self
     }
 
-    /// Set how a `stomps://` connection uses TLS (builder style).
+    /// Set how a `ws://` or `wss://` connection uses WebSocket (builder
+    /// style).
+    ///
+    /// Only needed to change the defaults. Connecting with these set and any
+    /// other kind of address fails.
+    #[cfg(feature = "ws")]
+    pub fn ws(mut self, ws: crate::WsOptions) -> Self {
+        self.ws = Some(ws);
+        self
+    }
+
+    /// Set how a `stomps://` or `wss://` connection uses TLS (builder style).
     ///
     /// Only needed to change the defaults, which trust the system's
-    /// certificate authorities. Connecting with these set and anything but a
-    /// `stomps://` URL fails, rather than silently sending the passcode in
+    /// certificate authorities. Connecting with these set and any other kind
+    /// of address fails, rather than silently sending the passcode in
     /// the clear.
     #[cfg(feature = "tls")]
     pub fn tls(mut self, tls: crate::TlsOptions) -> Self {
@@ -1644,14 +1673,18 @@ impl Connection {
     ) -> Result<Self, ConnError> {
         #[cfg(feature = "tls")]
         if options.tls.is_some() {
-            return Err(ConnError::Tls(
-                "TLS options need a stomps:// URL, given to connect_url".into(),
-            ));
+            return Err(Self::unused_tls_options());
+        }
+        #[cfg(feature = "ws")]
+        if options.ws.is_some() {
+            return Err(Self::unused_ws_options());
         }
         let target = Target {
             addr: addr.to_string(),
             #[cfg(feature = "tls")]
             tls: None,
+            #[cfg(feature = "ws")]
+            ws: None,
         };
         Self::connect_to(target, login, passcode, client_hb, options).await
     }
@@ -1663,11 +1696,16 @@ impl Connection {
     /// |-----|-----------|--------------|
     /// | `stomp://host[:port]` | plain TCP | 61613 |
     /// | `stomps://host[:port]` | TLS (needs the `tls` feature) | 61614 |
+    /// | `ws://host[:port][/path]` | WebSocket (needs `ws`) | 80 |
+    /// | `wss://host[:port][/path]` | WebSocket over TLS (needs `ws` and `tls`) | 443 |
     ///
     /// An IPv6 address goes in brackets: `stomps://[::1]:61614`. Credentials
     /// in the URL are refused; pass them as `login` and `passcode`. The host
     /// in the URL is not sent as the STOMP `host` header, which names a
     /// virtual host; set that with [`ConnectOptions::host`].
+    ///
+    /// Brokers differ in what they accept over WebSocket, binary bodies in
+    /// particular; `docs/websocket.md` in the repository says how.
     ///
     /// Everything else, including retries and reconnection, is as for
     /// [`connect_with_options`](Self::connect_with_options). A reconnect uses
@@ -1679,6 +1717,7 @@ impl Connection {
     /// - [`ConnError::InvalidUrl`] if the URL cannot be used
     /// - [`ConnError::Tls`] if TLS cannot be set up, or a certificate is
     ///   refused by either side
+    /// - [`ConnError::WebSocket`] if the server refuses to open a WebSocket
     ///
     /// # Example
     ///
@@ -1704,41 +1743,86 @@ impl Connection {
         options: ConnectOptions,
     ) -> Result<Self, ConnError> {
         let url = BrokerUrl::parse(url)?;
-        if !url.tls {
-            return Self::connect_with_options(&url.addr(), login, passcode, client_hb, options)
-                .await;
-        }
         #[cfg(not(feature = "tls"))]
-        return Err(ConnError::InvalidUrl(
-            "stomps:// needs iridium-stomp built with its `tls` feature".into(),
-        ));
-        #[cfg(feature = "tls")]
-        {
-            let mut options = options;
-            let tls = options.tls.take().unwrap_or_default();
-            let preparing = crate::tls::TlsClient::new(tls, &url.host);
-            // Reading certificates counts against `connect_timeout`; what is
-            // left of it bounds the connecting.
-            let tls = match options.connect_timeout {
-                Some(limit) => {
-                    let start = tokio::time::Instant::now();
-                    let tls = tokio::time::timeout(limit, preparing).await.map_err(|_| {
-                        ConnError::Io(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            format!("reading TLS certificates took longer than {limit:?}"),
-                        ))
-                    })??;
-                    options.connect_timeout = Some(limit.saturating_sub(start.elapsed()));
-                    tls
-                }
-                None => preparing.await?,
-            };
-            let target = Target {
-                addr: url.addr(),
-                tls: Some(tls),
-            };
-            Self::connect_to(target, login, passcode, client_hb, options).await
+        if url.tls {
+            return Err(ConnError::InvalidUrl(
+                "stomps:// and wss:// need iridium-stomp built with its `tls` feature".into(),
+            ));
         }
+        #[cfg(not(feature = "ws"))]
+        if url.ws_path.is_some() {
+            return Err(ConnError::InvalidUrl(
+                "ws:// and wss:// need iridium-stomp built with its `ws` feature".into(),
+            ));
+        }
+        #[cfg_attr(not(feature = "tls"), allow(unused_mut))]
+        let mut options = options;
+
+        #[cfg(feature = "ws")]
+        let ws = match (&url.ws_path, options.ws.take()) {
+            (Some(path), ws) => Some(crate::ws::WsClient::new(
+                ws.unwrap_or_default(),
+                url.tls,
+                &url.addr(),
+                path,
+                options.max_frame_size.unwrap_or(DEFAULT_MAX_FRAME_SIZE),
+            )?),
+            (None, Some(_)) => return Err(Self::unused_ws_options()),
+            (None, None) => None,
+        };
+        #[cfg(feature = "tls")]
+        let tls = match (url.tls, options.tls.take()) {
+            (true, tls) => {
+                let tls = tls.unwrap_or_default();
+                Some(Self::prepare_tls(tls, &url.host, &mut options.connect_timeout).await?)
+            }
+            (false, Some(_)) => return Err(Self::unused_tls_options()),
+            (false, None) => None,
+        };
+
+        let target = Target {
+            addr: url.addr(),
+            #[cfg(feature = "tls")]
+            tls,
+            #[cfg(feature = "ws")]
+            ws,
+        };
+        Self::connect_to(target, login, passcode, client_hb, options).await
+    }
+
+    #[cfg(feature = "tls")]
+    fn unused_tls_options() -> ConnError {
+        ConnError::Tls("TLS options need a stomps:// or wss:// URL, given to connect_url".into())
+    }
+
+    #[cfg(feature = "ws")]
+    fn unused_ws_options() -> ConnError {
+        ConnError::WebSocket(
+            "WebSocket options need a ws:// or wss:// URL, given to connect_url".into(),
+        )
+    }
+
+    /// Read what TLS needs. That counts against `connect_timeout`, which is
+    /// left holding what remains of it, to bound the connecting.
+    #[cfg(feature = "tls")]
+    async fn prepare_tls(
+        tls: crate::TlsOptions,
+        host: &str,
+        connect_timeout: &mut Option<Duration>,
+    ) -> Result<crate::tls::TlsClient, ConnError> {
+        let preparing = crate::tls::TlsClient::new(tls, host);
+        let Some(limit) = *connect_timeout else {
+            return preparing.await;
+        };
+        let start = tokio::time::Instant::now();
+        let tls = tokio::time::timeout(limit, preparing).await.map_err(|_| {
+            ConnError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("reading TLS certificates took longer than {limit:?}"),
+            ))
+        })??;
+        *connect_timeout = Some(limit.saturating_sub(start.elapsed()));
+        Ok(tls)
     }
 
     /// Connect to `target` and start the background task. What the public
@@ -1783,8 +1867,8 @@ impl Connection {
         // background task. Retries with exponential backoff on I/O and
         // protocol errors (broker unreachable, silent, or crashing
         // mid-handshake) using the same strategy as reconnection. Only
-        // ServerRejected (authentication failure) and Tls (a certificate
-        // refused) fail immediately.
+        // ServerRejected (authentication failure), Tls (a certificate
+        // refused) and WebSocket (the upgrade refused) fail immediately.
         //
         // `last_err` remembers the most recent failure so that, if a
         // `connect_timeout` bound elapses, the caller gets that error rather
@@ -1799,9 +1883,13 @@ impl Connection {
                         tracing::info!(addr = %params.target.addr, "connected to broker");
                         return Ok::<_, ConnError>(established);
                     }
-                    // Auth and certificate errors fail immediately — bad
+                    // Auth, certificate and upgrade errors fail immediately — bad
                     // config should not be retried
-                    Err(e @ (ConnError::ServerRejected(_) | ConnError::Tls(_))) => {
+                    Err(
+                        e @ (ConnError::ServerRejected(_)
+                        | ConnError::Tls(_)
+                        | ConnError::WebSocket(_)),
+                    ) => {
                         return Err(e);
                     }
                     Err(e) => {
@@ -2098,7 +2186,10 @@ impl Connection {
                                         Written::Shutdown => { shutting_down = true; break 'conn; }
                                     }
                                 }
-                                None => break 'conn,
+                                // Every handle is gone. That includes a
+                                // `close()`, which drops the last one as it
+                                // signals shutdown: either branch may win.
+                                None => { close_transport(&mut sink).await; break 'conn; }
                             }
                         }
                         item = async {

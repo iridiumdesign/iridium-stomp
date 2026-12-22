@@ -160,6 +160,7 @@ jobs:
         run: |
           cargo clippy -- -D warnings
           cargo clippy --features tls -- -D warnings
+          cargo clippy --features ws -- -D warnings
           cargo clippy --features cli -- -D warnings
           cargo test --lib --test connect_url
 
@@ -188,13 +189,13 @@ jobs:
       # in the smoke job.
       - name: Run unit and integration tests
         run: |
-          cargo test --all-targets --features cli,tls --verbose
+          cargo test --all-targets --features cli,tls,ws --verbose
 
       # Doc examples were never compiled by CI, so API drift silently rotted
       # them. Compile and run them now (broker-touching examples are `no_run`).
       - name: Run doc tests
         run: |
-          cargo test --doc --features cli,tls --verbose
+          cargo test --doc --features cli,tls,ws --verbose
 
   # Cargo.toml's version requirements are only honest if something builds
   # against their lower bounds; the lockfile never does. This resolves every

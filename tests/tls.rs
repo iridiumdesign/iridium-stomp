@@ -221,11 +221,20 @@ async fn messages_round_trip_and_close_is_clean() {
     let got = timeout(WAIT, sub.next()).await.unwrap().unwrap();
     assert!(got.body == body, "the body came back changed");
 
-    // EOF rather than ERR: the client said goodbye at the TLS level too.
+    // EOF rather than ERR: the client said goodbye at the TLS level too. With
+    // the subscription gone, `close` drops the last handle to the connection.
+    drop(sub);
     conn.close().await.unwrap();
     expect_events(
         &mut events,
-        &["CONNECT", "SUBSCRIBE", "SEND", "DISCONNECT", "EOF"],
+        &[
+            "CONNECT",
+            "SUBSCRIBE",
+            "SEND",
+            "UNSUBSCRIBE",
+            "DISCONNECT",
+            "EOF",
+        ],
     )
     .await;
 }
@@ -354,4 +363,57 @@ async fn connect_timeout_covers_reading_the_certificates() {
         Err(other) => panic!("expected a timeout, got {other:?}"),
         Ok(_) => panic!("connected with no certificate to go on"),
     }
+}
+
+/// WebSocket over TLS, and a certificate problem underneath it still being
+/// reported as one.
+#[cfg(feature = "ws")]
+#[tokio::test]
+async fn wss_is_websocket_over_tls() {
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    let pki = Pki::new("wss", "localhost");
+    let acceptor = pki.acceptor(true);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "wss://localhost:{}/ws",
+        listener.local_addr().unwrap().port()
+    );
+    tokio::spawn(async move {
+        // The first client brings no certificate.
+        let (tcp, _) = listener.accept().await.unwrap();
+        let Err((_, mut tcp)) = acceptor.accept(tcp).into_fallible().await else {
+            panic!("a client without a certificate was let in");
+        };
+        let mut buf = [0u8; 1024];
+        while matches!(tcp.read(&mut buf).await, Ok(n) if n > 0) {}
+
+        let (tcp, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(tcp).await.unwrap();
+        #[allow(clippy::result_large_err)] // the callback's type is tungstenite's
+        let stomp = |_: &Request, mut response: Response| {
+            let protocol = "v12.stomp".parse().unwrap();
+            response
+                .headers_mut()
+                .insert("Sec-WebSocket-Protocol", protocol);
+            Ok(response)
+        };
+        let mut ws = tokio_tungstenite::accept_hdr_async(tls, stomp)
+            .await
+            .unwrap();
+        let connect = ws.next().await.unwrap().unwrap();
+        assert!(connect.into_text().unwrap().starts_with("CONNECT\n"));
+        ws.send(Message::text("CONNECTED\nversion:1.2\n\n\0"))
+            .await
+            .unwrap();
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+
+    let message = tls_error(connect(&url, pki.trusting_ca()).await);
+    assert!(message.contains("client certificate"), "{message}");
+    let tls = pki
+        .trusting_ca()
+        .client_cert(pki.path("client.pem"), pki.path("client.key"));
+    connect(&url, tls).await.unwrap();
 }

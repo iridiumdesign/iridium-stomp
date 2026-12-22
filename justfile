@@ -15,9 +15,10 @@
 # rust-version field cannot drift apart silently.
 MSRV := "1.88"
 
-# The CLI and its tests live behind `cli`, and stomps:// behind `tls`. The
-# default feature set is deliberately empty, so neither builds without this.
-FEAT := "--features cli,tls"
+# The CLI and its tests live behind `cli`, stomps:// behind `tls` and ws://
+# behind `ws`. The default feature set is deliberately empty, so none of it
+# builds without this.
+FEAT := "--features cli,tls,ws"
 
 # STOMP ports, offset so all three brokers can run at once. The offsets
 # are set in the stack files, not here; this is for `just brokers`.
@@ -111,6 +112,7 @@ doc-test:
 features:
     cargo clippy -- -D warnings
     cargo clippy --features tls -- -D warnings
+    cargo clippy --features ws -- -D warnings
     cargo clippy --features cli -- -D warnings
     cargo test --lib --test connect_url
 
